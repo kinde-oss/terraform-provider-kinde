@@ -23,6 +23,7 @@ type fakeKinde struct {
 	mu            sync.Mutex
 	nextID        int
 	organizations map[string]map[string]any
+	apis          map[string]*fakeAPI
 	// writeOnly records settings Kinde accepts but never returns, keyed by
 	// object ID then field, so tests can assert what was sent.
 	writeOnly map[string]map[string]any
@@ -35,6 +36,7 @@ func newFakeKinde(t *testing.T) *fakeKinde {
 		t:             t,
 		mux:           http.NewServeMux(),
 		organizations: map[string]map[string]any{},
+		apis:          map[string]*fakeAPI{},
 		writeOnly:     map[string]map[string]any{},
 	}
 
@@ -46,6 +48,7 @@ func newFakeKinde(t *testing.T) *fakeKinde {
 		})
 	})
 	f.registerOrganizations()
+	f.registerAPIs()
 
 	f.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/oauth2/token" && r.Header.Get("Authorization") != "Bearer fake-token" {
@@ -185,6 +188,192 @@ func (f *fakeKinde) registerOrganizations() {
 		delete(f.organizations, code)
 		writeJSON(w, http.StatusOK, map[string]any{"code": "OK", "message": "Success"})
 	})
+}
+
+// fakeAPI is an API with its scopes, the applications that can be
+// authorized for it, and the scopes granted to each application.
+type fakeAPI struct {
+	id           string
+	scopes       []map[string]any
+	applications map[string]bool                // application ID -> authorized
+	grants       map[string]map[string]struct{} // application ID -> scope IDs
+}
+
+// seedAPI adds an API and applications that exist outside Terraform.
+func (f *fakeKinde) seedAPI(apiID string, applicationIDs ...string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	api := &fakeAPI{id: apiID, applications: map[string]bool{}, grants: map[string]map[string]struct{}{}}
+	for _, id := range applicationIDs {
+		api.applications[id] = false
+	}
+	f.apis[apiID] = api
+}
+
+func (api *fakeAPI) scope(id string) (int, map[string]any) {
+	for i, scope := range api.scopes {
+		if scope["id"] == id {
+			return i, scope
+		}
+	}
+	return -1, nil
+}
+
+func (f *fakeKinde) registerAPIs() {
+	// withAPI runs handler with the API named in the path, under the lock.
+	withAPI := func(handler func(w http.ResponseWriter, r *http.Request, api *fakeAPI)) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+
+			api, ok := f.apis[r.PathValue("api_id")]
+			if !ok {
+				writeJSON(w, http.StatusNotFound, errorBody("API_INVALID", "API not found"))
+				return
+			}
+			handler(w, r, api)
+		}
+	}
+	// withAuthorizedApplication also requires the application in the path to
+	// be authorized for the API, as Kinde does for application scopes.
+	withAuthorizedApplication := func(handler func(w http.ResponseWriter, r *http.Request, api *fakeAPI, applicationID string)) http.HandlerFunc {
+		return withAPI(func(w http.ResponseWriter, r *http.Request, api *fakeAPI) {
+			applicationID := r.PathValue("application_id")
+			if !api.applications[applicationID] {
+				writeJSON(w, http.StatusBadRequest, errorBody("APPLICATION_NOT_AUTHORIZED", "application is not authorized for this API"))
+				return
+			}
+			handler(w, r, api, applicationID)
+		})
+	}
+
+	f.mux.HandleFunc("GET /api/v1/apis/{api_id}", withAPI(func(w http.ResponseWriter, r *http.Request, api *fakeAPI) {
+		applications := []any{}
+		for id, authorized := range api.applications {
+			applications = append(applications, map[string]any{
+				"id": id, "name": id, "type": "Machine to machine (M2M)", "is_active": authorized,
+			})
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"code": "OK", "api": map[string]any{
+			"id": api.id, "name": api.id, "audience": "https://" + api.id, "is_management_api": false,
+			"scopes": api.scopes, "applications": applications,
+		}})
+	}))
+
+	f.mux.HandleFunc("PATCH /api/v1/apis/{api_id}/applications", withAPI(func(w http.ResponseWriter, r *http.Request, api *fakeAPI) {
+		var body struct {
+			Applications []struct {
+				ID        string `json:"id"`
+				Operation string `json:"operation"`
+			} `json:"applications"`
+		}
+		if !readJSON(w, r, &body) {
+			return
+		}
+
+		connected, disconnected := []string{}, []string{}
+		for _, application := range body.Applications {
+			if _, ok := api.applications[application.ID]; !ok {
+				writeJSON(w, http.StatusBadRequest, errorBody("APPLICATION_INVALID", "unknown application"))
+				return
+			}
+			authorize := application.Operation != "delete"
+			api.applications[application.ID] = authorize
+			if authorize {
+				connected = append(connected, application.ID)
+			} else {
+				disconnected = append(disconnected, application.ID)
+				delete(api.grants, application.ID)
+			}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"code": "OK", "message": "Success",
+			"applications_connected": connected, "applications_disconnected": disconnected,
+		})
+	}))
+
+	f.mux.HandleFunc("GET /api/v1/apis/{api_id}/scopes", withAPI(func(w http.ResponseWriter, r *http.Request, api *fakeAPI) {
+		writeJSON(w, http.StatusOK, map[string]any{"code": "OK", "scopes": api.scopes})
+	}))
+
+	f.mux.HandleFunc("POST /api/v1/apis/{api_id}/scopes", withAPI(func(w http.ResponseWriter, r *http.Request, api *fakeAPI) {
+		var body struct {
+			Key         string `json:"key"`
+			Description string `json:"description"`
+		}
+		if !readJSON(w, r, &body) {
+			return
+		}
+
+		id := f.newID("scope")
+		api.scopes = append(api.scopes, map[string]any{"id": id, "key": body.Key, "description": body.Description})
+		writeJSON(w, http.StatusOK, map[string]any{"code": "OK", "message": "Success", "scope": map[string]any{"id": id}})
+	}))
+
+	f.mux.HandleFunc("GET /api/v1/apis/{api_id}/scopes/{scope_id}", withAPI(func(w http.ResponseWriter, r *http.Request, api *fakeAPI) {
+		_, scope := api.scope(r.PathValue("scope_id"))
+		if scope == nil {
+			writeJSON(w, http.StatusNotFound, errorBody("SCOPE_INVALID", "scope not found"))
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"code": "OK", "scope": scope})
+	}))
+
+	f.mux.HandleFunc("PATCH /api/v1/apis/{api_id}/scopes/{scope_id}", withAPI(func(w http.ResponseWriter, r *http.Request, api *fakeAPI) {
+		var body struct {
+			Description string `json:"description"`
+		}
+		if !readJSON(w, r, &body) {
+			return
+		}
+
+		_, scope := api.scope(r.PathValue("scope_id"))
+		if scope == nil {
+			writeJSON(w, http.StatusNotFound, errorBody("SCOPE_INVALID", "scope not found"))
+			return
+		}
+		scope["description"] = body.Description
+		writeJSON(w, http.StatusOK, map[string]any{"code": "OK", "message": "Success"})
+	}))
+
+	f.mux.HandleFunc("DELETE /api/v1/apis/{api_id}/scopes/{scope_id}", withAPI(func(w http.ResponseWriter, r *http.Request, api *fakeAPI) {
+		i, _ := api.scope(r.PathValue("scope_id"))
+		if i < 0 {
+			writeJSON(w, http.StatusNotFound, errorBody("SCOPE_INVALID", "scope not found"))
+			return
+		}
+		api.scopes = append(api.scopes[:i], api.scopes[i+1:]...)
+		writeJSON(w, http.StatusOK, map[string]any{"code": "OK", "message": "Success"})
+	}))
+
+	f.mux.HandleFunc("GET /api/v1/apis/{api_id}/applications/{application_id}/scopes", withAuthorizedApplication(func(w http.ResponseWriter, r *http.Request, api *fakeAPI, applicationID string) {
+		granted := []map[string]any{}
+		for _, scope := range api.scopes {
+			if _, ok := api.grants[applicationID][scope["id"].(string)]; ok {
+				granted = append(granted, scope)
+			}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"code": "OK", "scopes": granted})
+	}))
+
+	f.mux.HandleFunc("POST /api/v1/apis/{api_id}/applications/{application_id}/scopes/{scope_id}", withAuthorizedApplication(func(w http.ResponseWriter, r *http.Request, api *fakeAPI, applicationID string) {
+		scopeID := r.PathValue("scope_id")
+		if _, scope := api.scope(scopeID); scope == nil {
+			writeJSON(w, http.StatusBadRequest, errorBody("SCOPE_INVALID", "scope not found"))
+			return
+		}
+		if api.grants[applicationID] == nil {
+			api.grants[applicationID] = map[string]struct{}{}
+		}
+		api.grants[applicationID][scopeID] = struct{}{}
+		writeJSON(w, http.StatusOK, map[string]any{"code": "OK", "message": "Success"})
+	}))
+
+	f.mux.HandleFunc("DELETE /api/v1/apis/{api_id}/applications/{application_id}/scopes/{scope_id}", withAuthorizedApplication(func(w http.ResponseWriter, r *http.Request, api *fakeAPI, applicationID string) {
+		delete(api.grants[applicationID], r.PathValue("scope_id"))
+		writeJSON(w, http.StatusOK, map[string]any{"code": "OK", "message": "Success"})
+	}))
 }
 
 func readJSON(w http.ResponseWriter, r *http.Request, target any) bool {

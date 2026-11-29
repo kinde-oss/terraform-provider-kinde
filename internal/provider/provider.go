@@ -89,6 +89,9 @@ func (p *KindeProvider) Configure(ctx context.Context, req provider.ConfigureReq
 func (p *KindeProvider) Resources(ctx context.Context) []func() resource.Resource {
 	return []func() resource.Resource{
 		NewAPIResource,
+		NewAPIApplicationAuthorizationResource,
+		NewAPIApplicationScopeResource,
+		NewAPIScopeResource,
 		NewApplicationResource,
 		NewApplicationConnectionResource,
 		NewConnectionResource,
@@ -104,6 +107,7 @@ func (p *KindeProvider) Resources(ctx context.Context) []func() resource.Resourc
 func (p *KindeProvider) DataSources(ctx context.Context) []func() datasource.DataSource {
 	return []func() datasource.DataSource{
 		NewAPIDataSource,
+		NewAPIScopesDataSource,
 		NewApplicationDataSource,
 		NewConnectionsDataSource,
 	}

@@ -26,6 +26,9 @@ func TestKindeProviderResourcesSurface(t *testing.T) {
 
 	want := []string{
 		"kinde_api",
+		"kinde_api_application_authorization",
+		"kinde_api_application_scope",
+		"kinde_api_scope",
 		"kinde_application",
 		"kinde_application_connection",
 		"kinde_connection",
@@ -56,6 +59,7 @@ func TestKindeProviderDataSourcesSurface(t *testing.T) {
 
 	want := []string{
 		"kinde_api",
+		"kinde_api_scopes",
 		"kinde_application",
 		"kinde_connections",
 	}

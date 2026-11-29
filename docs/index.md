@@ -43,24 +43,30 @@ provider "kinde" {}
 
 Management API scopes are resource-specific. Grant only the scopes for the resources in your configuration:
 
-| Resource                        | Required scopes                                                                                                                         |
-| ------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
-| `kinde_api`                     | `create:apis`, `read:apis`, `delete:apis`                                                                                               |
-| `kinde_application`             | `create:applications`, `read:applications`, `update:applications`, `delete:applications`                                                |
-| `kinde_application_connection`  | `create:application_connections`, `read:application_connections`, `delete:application_connections`                                      |
-| `kinde_connection`              | `create:connections`, `read:connections`, `update:connections`, `delete:connections`                                                    |
-| `kinde_organization`            | `create:organizations`, `read:organizations`, `update:organizations`, `delete:organizations`                                            |
-| `kinde_organization_user`       | `create:organization_users`, `read:organization_users`, `update:organization_users`, `delete:organization_users`                        |
-| `kinde_permission`              | `create:permissions`, `read:permissions`, `update:permissions`, `delete:permissions`                                                    |
-| `kinde_role`                    | `create:roles`, `read:roles`, `update:roles`, `delete:roles`, `read:role_permissions`, `update:role_permissions`, `delete:role_permissions` |
-| `kinde_user`                    | `create:users`, `read:users`, `update:users`, `delete:users`, `create:user_identities`, `read:user_identities`                           |
-| `kinde_user_role`               | `create:organization_user_roles`, `read:organization_user_roles`, `delete:organization_user_roles`                                      |
+| Resource                              | Required scopes                                                                                                                             |
+| ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| `kinde_api`                           | `create:apis`, `read:apis`, `delete:apis`                                                                                                   |
+| `kinde_api_scope`                     | `create:api_scopes`, `read:api_scopes`, `update:api_scopes`, `delete:api_scopes`                                                            |
+| `kinde_api_application_authorization` | `read:apis`, `update:apis`                                                                                                                  |
+| `kinde_api_application_scope`         | `create:api_application_scopes`, `read:api_application_scopes`, `delete:api_application_scopes`                                             |
+| `kinde_application`                   | `create:applications`, `read:applications`, `update:applications`, `delete:applications`                                                    |
+| `kinde_application_connection`        | `create:application_connections`, `read:application_connections`, `delete:application_connections`                                          |
+| `kinde_connection`                    | `create:connections`, `read:connections`, `update:connections`, `delete:connections`                                                        |
+| `kinde_organization`                  | `create:organizations`, `read:organizations`, `update:organizations`, `delete:organizations`                                                |
+| `kinde_organization_user`             | `create:organization_users`, `read:organization_users`, `update:organization_users`, `delete:organization_users`                            |
+| `kinde_permission`                    | `create:permissions`, `read:permissions`, `update:permissions`, `delete:permissions`                                                        |
+| `kinde_role`                          | `create:roles`, `read:roles`, `update:roles`, `delete:roles`, `read:role_permissions`, `update:role_permissions`, `delete:role_permissions` |
+| `kinde_user`                          | `create:users`, `read:users`, `update:users`, `delete:users`, `create:user_identities`, `read:user_identities`                              |
+| `kinde_user_role`                     | `create:organization_user_roles`, `read:organization_user_roles`, `delete:organization_user_roles`                                          |
 
 | Data source         | Required scopes     |
 | ------------------- | ------------------- |
 | `kinde_api`         | `read:apis`         |
+| `kinde_api_scopes`  | `read:api_scopes`   |
 | `kinde_application` | `read:applications` |
 | `kinde_connections` | `read:connections`  |
+
+Granting a scope of the Kinde Management API with `kinde_api_application_scope` also requires the provider's credentials to hold that scope, or `create:management_api_application_scopes`.
 
 Setting the `roles` attribute on `kinde_organization_user` also requires the `organization_user_roles` scopes listed above for `kinde_user_role`.
 
@@ -91,26 +97,30 @@ terraform init
 
 ## Resources
 
-| Resource                       | Description                                        |
-| ------------------------------ | -------------------------------------------------- |
-| `kinde_api`                    | APIs registered with your business                 |
-| `kinde_application`            | Applications (regular, SPA, or M2M)                |
-| `kinde_application_connection` | Enables a connection on an application             |
-| `kinde_connection`             | Social and enterprise identity connections         |
-| `kinde_organization`           | Organizations, including theme colors and handle   |
-| `kinde_organization_user`      | Membership of a user in an organization            |
-| `kinde_permission`             | Permissions                                        |
-| `kinde_role`                   | Roles and their assigned permissions               |
-| `kinde_user`                   | Users and their identities                         |
-| `kinde_user_role`              | Assignment of a role to a user in an organization  |
+| Resource                              | Description                                                    |
+| ------------------------------------- | -------------------------------------------------------------- |
+| `kinde_api`                           | APIs registered with your business                             |
+| `kinde_api_scope`                     | Scopes of an API                                               |
+| `kinde_api_application_authorization` | Authorizes an application to request tokens for an API         |
+| `kinde_api_application_scope`         | Grants an API scope to an application, such as an M2M app      |
+| `kinde_application`                   | Applications (regular, SPA, or M2M)                            |
+| `kinde_application_connection`        | Enables a connection on an application                         |
+| `kinde_connection`                    | Social and enterprise identity connections                     |
+| `kinde_organization`                  | Organizations, including theme, auto-join domains and settings |
+| `kinde_organization_user`             | Membership of a user in an organization                        |
+| `kinde_permission`                    | Permissions                                                    |
+| `kinde_role`                          | Roles and their assigned permissions                           |
+| `kinde_user`                          | Users and their identities                                     |
+| `kinde_user_role`                     | Assignment of a role to a user in an organization              |
 
 ## Data sources
 
-| Data source         | Description                        |
-| ------------------- | ---------------------------------- |
-| `kinde_api`         | Look up an existing API            |
-| `kinde_application` | Look up an existing application    |
-| `kinde_connections` | List connections in your business  |
+| Data source         | Description                                  |
+| ------------------- | -------------------------------------------- |
+| `kinde_api`         | Look up an existing API                      |
+| `kinde_api_scopes`  | List the scopes of an API, with their IDs    |
+| `kinde_application` | Look up an existing application              |
+| `kinde_connections` | List connections in your business            |
 
 Lifecycle support varies by resource; see each resource's page for supported operations. Reads are paginated, so large roles and permission sets are not silently truncated, and partially created resources are rolled back automatically when a create fails.
 
@@ -197,11 +207,14 @@ terraform import kinde_role.finance role_01H8XYZ
 
 Resources that exist in the context of another resource take a composite ID, separated by colons:
 
-| Resource                       | Import ID                            |
-| ------------------------------ | ------------------------------------ |
-| `kinde_application_connection` | `application_id:connection_id`       |
-| `kinde_organization_user`      | `organization_code:user_id`          |
-| `kinde_user_role`              | `organization_code:user_id:role_id`  |
+| Resource                              | Import ID                            |
+| ------------------------------------- | ------------------------------------ |
+| `kinde_api_scope`                     | `api_id:scope_id`                    |
+| `kinde_api_application_authorization` | `api_id:application_id`              |
+| `kinde_api_application_scope`         | `api_id:application_id:scope_id`     |
+| `kinde_application_connection`        | `application_id:connection_id`       |
+| `kinde_organization_user`             | `organization_code:user_id`          |
+| `kinde_user_role`                     | `organization_code:user_id:role_id`  |
 
 ## Further reading
 
