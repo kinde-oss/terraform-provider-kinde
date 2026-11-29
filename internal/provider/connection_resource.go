@@ -6,6 +6,7 @@ package provider
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/hashicorp/terraform-plugin-framework/path"
@@ -14,7 +15,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/types"
-	"github.com/nxt-fwd/kinde-go/api/connections"
+	"github.com/kinde-oss/kinde-go/kinde/management_api"
 )
 
 var (
@@ -27,24 +28,27 @@ func NewConnectionResource() resource.Resource {
 }
 
 type ConnectionResource struct {
-	client *connections.Client
+	client *management_api.Client
 }
+
+// connectionTrustModes are the values Kinde accepts for options.trust_mode.
+var connectionTrustModes = []string{"none", "validate", "trust"}
 
 // ConnectionOptionsModel represents OAuth2 connection options.
 type ConnectionOptionsModel struct {
-	ClientID     types.String `tfsdk:"client_id" json:"client_id,omitempty"`
-	ClientSecret types.String `tfsdk:"client_secret" json:"client_secret,omitempty"`
+	ClientID     types.String `tfsdk:"client_id"`
+	ClientSecret types.String `tfsdk:"client_secret"`
+	TrustMode    types.String `tfsdk:"trust_mode"`
 }
 
-// IsEmpty returns true if both fields are null or empty.
+// IsEmpty returns true if every field is null or empty.
 func (m *ConnectionOptionsModel) IsEmpty() bool {
 	if m == nil {
 		return true
 	}
 	// Consider both null and empty string as empty.
-	isClientIDEmpty := m.ClientID.IsNull() || m.ClientID.ValueString() == ""
-	isClientSecretEmpty := m.ClientSecret.IsNull() || m.ClientSecret.ValueString() == ""
-	return isClientIDEmpty && isClientSecretEmpty
+	isEmpty := func(value types.String) bool { return value.IsNull() || value.ValueString() == "" }
+	return isEmpty(m.ClientID) && isEmpty(m.ClientSecret) && isEmpty(m.TrustMode)
 }
 
 // Validate ensures both fields are either both set or both null.
@@ -62,20 +66,38 @@ func (m *ConnectionOptionsModel) Validate() error {
 	return nil
 }
 
-// ToAPIOptions converts the model to API options.
-func (m *ConnectionOptionsModel) ToAPIOptions() connections.SocialConnectionOptions {
-	if m == nil {
-		return connections.SocialConnectionOptions{}
+// toCreateOptions converts the model to the OAuth2 options of a create request.
+func (m *ConnectionOptionsModel) toCreateOptions() management_api.CreateConnectionReqOptions {
+	opts := management_api.CreateConnectionReqOptions0{}
+	if m != nil {
+		if value, ok := stringValueIfSet(m.ClientID); ok && value != "" {
+			opts.ClientID = management_api.NewOptString(value)
+		}
+		if value, ok := stringValueIfSet(m.ClientSecret); ok && value != "" {
+			opts.ClientSecret = management_api.NewOptString(value)
+		}
+		if value, ok := stringValueIfSet(m.TrustMode); ok && value != "" {
+			opts.TrustMode = management_api.NewOptCreateConnectionReqOptions0TrustMode(management_api.CreateConnectionReqOptions0TrustMode(value))
+		}
 	}
+	return management_api.NewCreateConnectionReqOptions0CreateConnectionReqOptions(opts)
+}
 
-	opts := connections.SocialConnectionOptions{}
-	if !m.ClientID.IsNull() {
-		opts.ClientID = m.ClientID.ValueString()
+// toUpdateOptions converts the model to the OAuth2 options of an update request.
+func (m *ConnectionOptionsModel) toUpdateOptions() management_api.UpdateConnectionReqOptions {
+	opts := management_api.UpdateConnectionReqOptions0{}
+	if m != nil {
+		if value, ok := stringValueIfSet(m.ClientID); ok && value != "" {
+			opts.ClientID = management_api.NewOptString(value)
+		}
+		if value, ok := stringValueIfSet(m.ClientSecret); ok && value != "" {
+			opts.ClientSecret = management_api.NewOptString(value)
+		}
+		if value, ok := stringValueIfSet(m.TrustMode); ok && value != "" {
+			opts.TrustMode = management_api.NewOptUpdateConnectionReqOptions0TrustMode(management_api.UpdateConnectionReqOptions0TrustMode(value))
+		}
 	}
-	if !m.ClientSecret.IsNull() {
-		opts.ClientSecret = m.ClientSecret.ValueString()
-	}
-	return opts
+	return management_api.NewUpdateConnectionReqOptions0UpdateConnectionReqOptions(opts)
 }
 
 // ConnectionResourceModel represents the resource model.
@@ -175,6 +197,12 @@ See: https://developer.hashicorp.com/terraform/language/state/sensitive-data`,
 						Optional:  true,
 						Sensitive: true,
 					},
+					"trust_mode": schema.StringAttribute{
+						MarkdownDescription: "How email addresses from this connection are trusted when matching existing users: " +
+							"`none` never merges on email alone, `validate` sends a one-time code to the address on first sign-in and merges once it is verified, " +
+							"and `trust` merges immediately. Kinde does not return this setting, so changes made outside Terraform are not detected.",
+						Optional: true,
+					},
 				},
 			},
 		},
@@ -195,7 +223,7 @@ func (r *ConnectionResource) Configure(_ context.Context, req resource.Configure
 		return
 	}
 
-	r.client = clients.Legacy.Connections
+	r.client = clients.Management
 }
 
 func (r *ConnectionResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
@@ -206,29 +234,24 @@ func (r *ConnectionResource) Create(ctx context.Context, req resource.CreateRequ
 		return
 	}
 
-	// Convert options to map for API
-	var options interface{}
+	createReq := &management_api.CreateConnectionReq{
+		Name:        management_api.NewOptString(plan.Name.ValueString()),
+		DisplayName: management_api.NewOptString(plan.DisplayName.ValueString()),
+		Strategy:    management_api.NewOptCreateConnectionReqStrategy(management_api.CreateConnectionReqStrategy(plan.Strategy.ValueString())),
+	}
+
 	if plan.Options != nil {
-		var err error
-		options, err = r.convertOptionsToMap(plan.Strategy.ValueString(), plan.Options)
-		if err != nil {
+		if err := checkOptionsSupported(plan.Strategy.ValueString()); err != nil {
 			resp.Diagnostics.AddError(
 				"Error Converting Options",
 				fmt.Sprintf("Could not convert options: %s", err),
 			)
 			return
 		}
+		createReq.Options = management_api.NewOptCreateConnectionReqOptions(plan.Options.toCreateOptions())
 	}
 
-	// Create connection
-	createParams := connections.CreateParams{
-		Name:        plan.Name.ValueString(),
-		DisplayName: plan.DisplayName.ValueString(),
-		Strategy:    connections.Strategy(plan.Strategy.ValueString()),
-		Options:     options,
-	}
-
-	conn, err := r.client.Create(ctx, createParams)
+	created, err := expectResponse[*management_api.CreateConnectionResponse](r.client.CreateConnection(ctx, createReq))
 	if err != nil {
 		resp.Diagnostics.AddError(
 			"Error Creating Connection",
@@ -237,8 +260,17 @@ func (r *ConnectionResource) Create(ctx context.Context, req resource.CreateRequ
 		return
 	}
 
+	connectionID := created.Connection.Value.ID.Value
+	if connectionID == "" {
+		resp.Diagnostics.AddError(
+			"Error Creating Connection",
+			"Kinde did not return an ID for the created connection.",
+		)
+		return
+	}
+
 	// Set ID from response, keep other fields from plan including options
-	plan.ID = types.StringValue(conn.ID)
+	plan.ID = types.StringValue(connectionID)
 
 	// Store plan in state, including options with sensitive values
 	// We'll rely on state encryption for security
@@ -254,7 +286,7 @@ func (r *ConnectionResource) Read(ctx context.Context, req resource.ReadRequest,
 		return
 	}
 
-	conn, err := r.client.Get(ctx, state.ID.ValueString())
+	res, err := expectResponse[*management_api.Connection](r.client.GetConnection(ctx, management_api.GetConnectionParams{ConnectionID: state.ID.ValueString()}))
 	if err != nil {
 		if isNotFoundError(err) {
 			resp.State.RemoveResource(ctx)
@@ -268,10 +300,11 @@ func (r *ConnectionResource) Read(ctx context.Context, req resource.ReadRequest,
 	}
 
 	// Set basic fields from API response
-	state.ID = types.StringValue(conn.ID)
-	state.Name = types.StringValue(conn.Name)
-	state.DisplayName = types.StringValue(conn.DisplayName)
-	state.Strategy = types.StringValue(conn.Strategy)
+	conn := res.Connection.Value
+	state.ID = types.StringValue(conn.ID.Value)
+	state.Name = types.StringValue(conn.Name.Value)
+	state.DisplayName = types.StringValue(conn.DisplayName.Value)
+	state.Strategy = types.StringValue(conn.Strategy.Value)
 
 	// API doesn't return sensitive options, so preserve them from state
 	// We're relying on state encryption for security
@@ -288,28 +321,23 @@ func (r *ConnectionResource) Update(ctx context.Context, req resource.UpdateRequ
 		return
 	}
 
-	// Convert options to map for API
-	var options interface{}
+	updateReq := &management_api.UpdateConnectionReq{
+		Name:        management_api.NewOptString(plan.Name.ValueString()),
+		DisplayName: management_api.NewOptString(plan.DisplayName.ValueString()),
+	}
+
 	if plan.Options != nil {
-		var err error
-		options, err = r.convertOptionsToMap(plan.Strategy.ValueString(), plan.Options)
-		if err != nil {
+		if err := checkOptionsSupported(plan.Strategy.ValueString()); err != nil {
 			resp.Diagnostics.AddError(
 				"Error Converting Options",
 				fmt.Sprintf("Could not convert options: %s", err),
 			)
 			return
 		}
+		updateReq.Options = management_api.NewOptUpdateConnectionReqOptions(plan.Options.toUpdateOptions())
 	}
 
-	// Update connection
-	updateParams := connections.UpdateParams{
-		Name:        plan.Name.ValueString(),
-		DisplayName: plan.DisplayName.ValueString(),
-		Options:     options,
-	}
-
-	_, err := r.client.Update(ctx, plan.ID.ValueString(), updateParams)
+	_, err := expectResponse[*management_api.SuccessResponse](r.client.UpdateConnection(ctx, updateReq, management_api.UpdateConnectionParams{ConnectionID: plan.ID.ValueString()}))
 	if err != nil {
 		resp.Diagnostics.AddError(
 			"Error Updating Connection",
@@ -332,7 +360,7 @@ func (r *ConnectionResource) Delete(ctx context.Context, req resource.DeleteRequ
 		return
 	}
 
-	err := r.client.Delete(ctx, state.ID.ValueString())
+	_, err := expectResponse[*management_api.SuccessResponse](r.client.DeleteConnection(ctx, management_api.DeleteConnectionParams{ConnectionID: state.ID.ValueString()}))
 	if err != nil {
 		if isNotFoundError(err) {
 			return
@@ -358,33 +386,13 @@ func (r *ConnectionResource) ImportState(ctx context.Context, req resource.Impor
 	)
 }
 
-func (r *ConnectionResource) convertOptionsToMap(strategy string, options *ConnectionOptionsModel) (interface{}, error) {
-	if options == nil {
-		return map[string]interface{}{}, nil
+// checkOptionsSupported reports whether the provider can send options for
+// the strategy. Only OAuth2 (social) connection options are supported.
+func checkOptionsSupported(strategy string) error {
+	if !strings.HasPrefix(strategy, "oauth2:") {
+		return fmt.Errorf("unsupported strategy: %s", strategy)
 	}
-
-	switch connections.Strategy(strategy) {
-	case connections.StrategyOAuth2Apple,
-		connections.StrategyOAuth2AzureAD,
-		connections.StrategyOAuth2Bitbucket,
-		connections.StrategyOAuth2Discord,
-		connections.StrategyOAuth2Facebook,
-		connections.StrategyOAuth2Github,
-		connections.StrategyOAuth2Gitlab,
-		connections.StrategyOAuth2Google,
-		connections.StrategyOAuth2LinkedIn,
-		connections.StrategyOAuth2Microsoft,
-		connections.StrategyOAuth2Patreon,
-		connections.StrategyOAuth2Slack,
-		connections.StrategyOAuth2Stripe,
-		connections.StrategyOAuth2Twitch,
-		connections.StrategyOAuth2Twitter,
-		connections.StrategyOAuth2Xero:
-		return options.ToAPIOptions(), nil
-
-	default:
-		return nil, fmt.Errorf("unsupported strategy: %s", strategy)
-	}
+	return nil
 }
 
 func (r *ConnectionResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
@@ -396,8 +404,8 @@ func (r *ConnectionResource) ValidateConfig(ctx context.Context, req resource.Va
 
 	// Validate strategy
 	if !data.Strategy.IsNull() {
-		strategy := connections.Strategy(data.Strategy.ValueString())
-		if strings.HasPrefix(string(strategy), "oauth2:") {
+		strategy := data.Strategy.ValueString()
+		if strings.HasPrefix(strategy, "oauth2:") {
 			if data.Options == nil {
 				resp.Diagnostics.AddError(
 					"Missing OAuth2 Options",
@@ -407,6 +415,15 @@ func (r *ConnectionResource) ValidateConfig(ctx context.Context, req resource.Va
 			}
 
 			if data.Options.IsEmpty() {
+				return
+			}
+
+			if trustMode, ok := stringValueIfSet(data.Options.TrustMode); ok && !slices.Contains(connectionTrustModes, trustMode) {
+				resp.Diagnostics.AddAttributeError(
+					path.Root("options").AtName("trust_mode"),
+					"Invalid Trust Mode",
+					fmt.Sprintf("trust_mode must be one of %s, got %q.", strings.Join(connectionTrustModes, ", "), trustMode),
+				)
 				return
 			}
 

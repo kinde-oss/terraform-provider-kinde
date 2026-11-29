@@ -24,6 +24,7 @@ type fakeKinde struct {
 	nextID        int
 	organizations map[string]map[string]any
 	apis          map[string]*fakeAPI
+	connections   map[string]map[string]any
 	// writeOnly records settings Kinde accepts but never returns, keyed by
 	// object ID then field, so tests can assert what was sent.
 	writeOnly map[string]map[string]any
@@ -37,6 +38,7 @@ func newFakeKinde(t *testing.T) *fakeKinde {
 		mux:           http.NewServeMux(),
 		organizations: map[string]map[string]any{},
 		apis:          map[string]*fakeAPI{},
+		connections:   map[string]map[string]any{},
 		writeOnly:     map[string]map[string]any{},
 	}
 
@@ -49,6 +51,7 @@ func newFakeKinde(t *testing.T) *fakeKinde {
 	})
 	f.registerOrganizations()
 	f.registerAPIs()
+	f.registerConnections()
 
 	f.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/oauth2/token" && r.Header.Get("Authorization") != "Bearer fake-token" {
@@ -374,6 +377,81 @@ func (f *fakeKinde) registerAPIs() {
 		delete(api.grants[applicationID], r.PathValue("scope_id"))
 		writeJSON(w, http.StatusOK, map[string]any{"code": "OK", "message": "Success"})
 	}))
+}
+
+func (f *fakeKinde) registerConnections() {
+	// recordOptions keeps the options Kinde was sent; it never returns them.
+	recordOptions := func(id string, body map[string]any) {
+		if options, ok := body["options"].(map[string]any); ok {
+			f.recordWriteOnly(id, "options", options)
+		}
+	}
+
+	f.mux.HandleFunc("POST /api/v1/connections", func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		if !readJSON(w, r, &body) {
+			return
+		}
+
+		f.mu.Lock()
+		defer f.mu.Unlock()
+
+		id := f.newID("conn")
+		f.connections[id] = map[string]any{
+			"id": id, "name": body["name"], "display_name": body["display_name"], "strategy": body["strategy"],
+		}
+		recordOptions(id, body)
+		writeJSON(w, http.StatusCreated, map[string]any{"code": "OK", "message": "Success", "connection": map[string]any{"id": id}})
+	})
+
+	f.mux.HandleFunc("GET /api/v1/connections/{id}", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+
+		connection, ok := f.connections[r.PathValue("id")]
+		if !ok {
+			writeJSON(w, http.StatusNotFound, errorBody("CONNECTION_INVALID", "connection not found"))
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"code": "OK", "message": "Success", "connection": connection})
+	})
+
+	f.mux.HandleFunc("PATCH /api/v1/connections/{id}", func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		if !readJSON(w, r, &body) {
+			return
+		}
+
+		f.mu.Lock()
+		defer f.mu.Unlock()
+
+		id := r.PathValue("id")
+		connection, ok := f.connections[id]
+		if !ok {
+			writeJSON(w, http.StatusNotFound, map[string]any{"errors": map[string]any{"code": "CONNECTION_INVALID"}})
+			return
+		}
+		for _, field := range []string{"name", "display_name"} {
+			if value, ok := body[field]; ok {
+				connection[field] = value
+			}
+		}
+		recordOptions(id, body)
+		writeJSON(w, http.StatusOK, map[string]any{"code": "OK", "message": "Success"})
+	})
+
+	f.mux.HandleFunc("DELETE /api/v1/connections/{id}", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+
+		id := r.PathValue("id")
+		if _, ok := f.connections[id]; !ok {
+			writeJSON(w, http.StatusNotFound, map[string]any{"errors": map[string]any{"code": "CONNECTION_INVALID"}})
+			return
+		}
+		delete(f.connections, id)
+		writeJSON(w, http.StatusOK, map[string]any{"code": "OK", "message": "Success"})
+	})
 }
 
 func readJSON(w http.ResponseWriter, r *http.Request, target any) bool {
