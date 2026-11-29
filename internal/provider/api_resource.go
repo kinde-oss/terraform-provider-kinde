@@ -13,7 +13,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-log/tflog"
-	"github.com/nxt-fwd/kinde-go/api/apis"
+	"github.com/kinde-oss/kinde-go/kinde/management_api"
 )
 
 var (
@@ -26,7 +26,7 @@ func NewAPIResource() resource.Resource {
 }
 
 type APIResource struct {
-	client *apis.Client
+	client *management_api.Client
 }
 
 func (r *APIResource) Metadata(ctx context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
@@ -75,7 +75,7 @@ func (r *APIResource) Configure(ctx context.Context, req resource.ConfigureReque
 		return
 	}
 
-	r.client = clients.Legacy.APIs
+	r.client = clients.Management
 }
 
 func (r *APIResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
@@ -86,13 +86,10 @@ func (r *APIResource) Create(ctx context.Context, req resource.CreateRequest, re
 		return
 	}
 
-	api := expandAPIResourceModel(plan)
-	createParams := apis.CreateParams{
-		Name:     api.Name,
-		Audience: api.Audience,
-	}
-
-	createdAPI, err := r.client.Create(ctx, createParams)
+	created, err := expectResponse[*management_api.CreateApisResponse](r.client.AddAPIs(ctx, &management_api.AddAPIsReq{
+		Name:     plan.Name.ValueString(),
+		Audience: plan.Audience.ValueString(),
+	}))
 	if err != nil {
 		resp.Diagnostics.AddError(
 			"Error Creating API",
@@ -101,18 +98,27 @@ func (r *APIResource) Create(ctx context.Context, req resource.CreateRequest, re
 		return
 	}
 
+	apiID := created.API.Value.ID.Value
+	if apiID == "" {
+		resp.Diagnostics.AddError(
+			"Error Creating API",
+			"Kinde did not return an ID for the created API.",
+		)
+		return
+	}
+
 	// Get the created API to populate computed fields
-	api, err = r.client.Get(ctx, createdAPI.ID)
+	api, err := getAPI(ctx, r.client, apiID)
 	if err != nil {
-		if cleanupErr := r.cleanupAPIOnCreateFailure(ctx, createdAPI.ID); cleanupErr != nil {
+		if cleanupErr := r.cleanupAPIOnCreateFailure(ctx, apiID); cleanupErr != nil {
 			resp.Diagnostics.AddWarning(
 				"API Create Rollback Failed",
-				fmt.Sprintf("Could not read created API and automatic rollback also failed for API ID %s: %s. Manual intervention may be required to delete the partially created API.", createdAPI.ID, cleanupErr),
+				fmt.Sprintf("Could not read created API and automatic rollback also failed for API ID %s: %s. Manual intervention may be required to delete the partially created API.", apiID, cleanupErr),
 			)
 		}
 		resp.Diagnostics.AddError(
 			"Error Reading API",
-			fmt.Sprintf("Could not read API ID %s: %s", createdAPI.ID, err),
+			fmt.Sprintf("Could not read API ID %s: %s", apiID, err),
 		)
 		return
 	}
@@ -131,7 +137,7 @@ func (r *APIResource) cleanupAPIOnCreateFailure(ctx context.Context, apiID strin
 		return nil
 	}
 
-	if err := r.client.Delete(ctx, apiID); err != nil && !isNotFoundError(err) {
+	if err := r.deleteAPI(ctx, apiID); err != nil && !isNotFoundError(err) {
 		tflog.Warn(ctx, "Failed to clean up API after create failure", map[string]interface{}{
 			"id":    apiID,
 			"error": err.Error(),
@@ -150,7 +156,7 @@ func (r *APIResource) Read(ctx context.Context, req resource.ReadRequest, resp *
 		return
 	}
 
-	api, err := r.client.Get(ctx, state.ID.ValueString())
+	api, err := getAPI(ctx, r.client, state.ID.ValueString())
 	if err != nil {
 		if isNotFoundError(err) {
 			resp.State.RemoveResource(ctx)
@@ -183,7 +189,7 @@ func (r *APIResource) Delete(ctx context.Context, req resource.DeleteRequest, re
 		return
 	}
 
-	err := r.client.Delete(ctx, state.ID.ValueString())
+	err := r.deleteAPI(ctx, state.ID.ValueString())
 	if err != nil {
 		if isNotFoundError(err) {
 			return
@@ -198,4 +204,9 @@ func (r *APIResource) Delete(ctx context.Context, req resource.DeleteRequest, re
 
 func (r *APIResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
 	resource.ImportStatePassthroughID(ctx, path.Root("id"), req, resp)
+}
+
+func (r *APIResource) deleteAPI(ctx context.Context, id string) error {
+	_, err := expectResponse[*management_api.DeleteAPIResponse](r.client.DeleteAPI(ctx, management_api.DeleteAPIParams{APIID: id}))
+	return err
 }

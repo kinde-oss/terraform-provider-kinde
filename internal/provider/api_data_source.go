@@ -10,7 +10,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
 	"github.com/hashicorp/terraform-plugin-framework/datasource/schema"
 	"github.com/hashicorp/terraform-plugin-log/tflog"
-	"github.com/nxt-fwd/kinde-go/api/apis"
+	"github.com/kinde-oss/kinde-go/kinde/management_api"
 )
 
 var _ datasource.DataSource = (*APIDataSource)(nil)
@@ -20,7 +20,7 @@ func NewAPIDataSource() datasource.DataSource {
 }
 
 type APIDataSource struct {
-	client *apis.Client
+	client *management_api.Client
 }
 
 func (d *APIDataSource) Metadata(ctx context.Context, req datasource.MetadataRequest, resp *datasource.MetadataResponse) {
@@ -62,7 +62,7 @@ func (d *APIDataSource) Configure(ctx context.Context, req datasource.ConfigureR
 		return
 	}
 
-	d.client = clients.Legacy.APIs
+	d.client = clients.Management
 }
 
 func (d *APIDataSource) Read(ctx context.Context, req datasource.ReadRequest, resp *datasource.ReadResponse) {
@@ -71,19 +71,19 @@ func (d *APIDataSource) Read(ctx context.Context, req datasource.ReadRequest, re
 		return
 	}
 
-	resource := expandAPIDataSourceModel(config)
+	id := config.ID.ValueString()
 
-	tflog.Debug(ctx, "Reading API", map[string]any{"id": resource.ID})
+	tflog.Debug(ctx, "Reading API", map[string]any{"id": id})
 
-	resource, err := d.client.Get(ctx, resource.ID)
+	api, err := getAPI(ctx, d.client, id)
 	if err != nil {
 		resp.Diagnostics.AddError("Failed to get API", err.Error())
 		return
 	}
 
-	tflog.Debug(ctx, "Read API", map[string]any{"resource": resource})
+	tflog.Debug(ctx, "Read API", map[string]any{"id": api.ID.Value, "name": api.Name.Value})
 
-	state := flattenAPIDataSource(resource)
+	state := flattenAPIDataSource(api)
 
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
 }

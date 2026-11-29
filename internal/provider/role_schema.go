@@ -10,8 +10,7 @@ import (
 
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/types"
-	"github.com/kinde-oss/terraform-provider-kinde/internal/serde"
-	"github.com/nxt-fwd/kinde-go/api/roles"
+	"github.com/kinde-oss/kinde-go/kinde/management_api"
 )
 
 type RoleResourceModel struct {
@@ -22,30 +21,35 @@ type RoleResourceModel struct {
 	Permissions types.Set    `tfsdk:"permissions"`
 }
 
-//nolint:unused
-func expandRoleResourceModel(data RoleResourceModel) roles.Role {
-	return roles.Role{
-		ID:          data.ID.ValueString(),
-		Name:        data.Name.ValueString(),
-		Key:         data.Key.ValueString(),
-		Description: data.Description.ValueString(),
-	}
+// kindeRole is a role's core fields with its full list of permission IDs.
+type kindeRole struct {
+	ID          string
+	Name        string
+	Key         string
+	Description string
+	Permissions []string
 }
 
-func expandRoleCreateParams(plan RoleResourceModel) roles.CreateParams {
-	return roles.CreateParams{
-		Name:        plan.Name.ValueString(),
-		Key:         plan.Key.ValueString(),
-		Description: plan.Description.ValueString(),
+func expandRoleCreateRequest(plan RoleResourceModel) management_api.CreateRoleReq {
+	req := management_api.CreateRoleReq{
+		Name: management_api.NewOptString(plan.Name.ValueString()),
+		Key:  management_api.NewOptString(plan.Key.ValueString()),
 	}
+	if description := plan.Description.ValueString(); description != "" {
+		req.Description = management_api.NewOptString(description)
+	}
+	return req
 }
 
-func expandRoleUpdateParams(plan RoleResourceModel) roles.UpdateParams {
-	return roles.UpdateParams{
-		Name:        plan.Name.ValueString(),
-		Key:         plan.Key.ValueString(),
-		Description: plan.Description.ValueString(),
+func expandRoleUpdateRequest(plan RoleResourceModel) management_api.UpdateRolesReq {
+	req := management_api.UpdateRolesReq{
+		Name: plan.Name.ValueString(),
+		Key:  plan.Key.ValueString(),
 	}
+	if description := plan.Description.ValueString(); description != "" {
+		req.Description = management_api.NewOptString(description)
+	}
+	return req
 }
 
 func normalizeRolePermissions(permissions []string) []string {
@@ -75,7 +79,7 @@ func normalizeRolePermissions(permissions []string) []string {
 	return normalized
 }
 
-func flattenRoleResource(ctx context.Context, role *roles.Role, permissions []string) (RoleResourceModel, error) {
+func flattenRoleResource(ctx context.Context, role *kindeRole, permissions []string) (RoleResourceModel, error) {
 	permissions = normalizeRolePermissions(permissions)
 
 	var permissionsSet types.Set
@@ -95,39 +99,5 @@ func flattenRoleResource(ctx context.Context, role *roles.Role, permissions []st
 		Key:         types.StringValue(role.Key),
 		Description: types.StringValue(role.Description),
 		Permissions: permissionsSet,
-	}, nil
-}
-
-type RoleDataSourceModel struct {
-	ID          types.String `tfsdk:"id"`
-	Name        types.String `tfsdk:"name"`
-	Key         types.String `tfsdk:"key"`
-	Description types.String `tfsdk:"description"`
-	Permissions types.List   `tfsdk:"permissions"`
-}
-
-//nolint:unused
-func expandRoleDataSourceModel(model RoleDataSourceModel) *roles.Role {
-	return &roles.Role{
-		ID:          model.ID.ValueString(),
-		Name:        model.Name.ValueString(),
-		Key:         model.Key.ValueString(),
-		Description: model.Description.ValueString(),
-	}
-}
-
-//nolint:unused
-func flattenRoleDataSource(ctx context.Context, resource *roles.Role, permissions []string) (RoleDataSourceModel, error) {
-	permissionsList, diags := serde.FlattenStringList(ctx, normalizeRolePermissions(permissions))
-	if diags.HasError() {
-		return RoleDataSourceModel{}, fmt.Errorf("failed to flatten permissions: %v", diags)
-	}
-
-	return RoleDataSourceModel{
-		ID:          types.StringValue(resource.ID),
-		Name:        types.StringValue(resource.Name),
-		Key:         types.StringValue(resource.Key),
-		Description: types.StringValue(resource.Description),
-		Permissions: permissionsList,
 	}, nil
 }

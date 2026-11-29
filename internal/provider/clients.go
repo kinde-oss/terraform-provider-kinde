@@ -6,25 +6,26 @@ package provider
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"net/url"
 	"os"
 	"strings"
 
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/kinde-oss/kinde-go/kinde/management_api"
-	"github.com/nxt-fwd/kinde-go"
 	"golang.org/x/oauth2"
 	"golang.org/x/oauth2/clientcredentials"
 )
 
-// Clients is the provider data handed to every resource and data source.
-//
-// Resources are being moved one at a time from the community nxt-fwd/kinde-go
-// SDK (Legacy) to the official kinde-oss/kinde-go Management API client
-// (Management). Both authenticate with the same M2M credentials.
+// Clients is the provider data handed to every resource and data source:
+// the official kinde-oss/kinde-go Management API client, and a plain HTTP
+// client for the endpoints the generated client cannot decode. Both use the
+// same M2M credentials and tokens.
 type Clients struct {
-	Legacy     *kinde.Client
 	Management *management_api.Client
+	// HTTP makes plain requests, with the same tokens, to endpoints whose
+	// responses do not match the published spec.
+	HTTP *managementHTTP
 }
 
 // clientConfig holds the resolved M2M credentials for the Kinde Management API.
@@ -58,26 +59,12 @@ func configOrEnv(value types.String, envKey string) string {
 	return os.Getenv(envKey)
 }
 
-func newLegacyClient(ctx context.Context, cfg clientConfig) *kinde.Client {
-	opts := kinde.NewClientOptions().
-		WithDomain(cfg.Domain).
-		WithAudience(cfg.Audience).
-		WithClientID(cfg.ClientID).
-		WithClientSecret(cfg.ClientSecret)
-
-	if len(cfg.Scopes) > 0 {
-		opts.WithScopes(cfg.Scopes)
-	}
-
-	client := kinde.New(ctx, opts)
-	return &client
-}
-
-// newManagementClient builds the official Management API client. Tokens are
-// requested the same way as the legacy SDK: credentials, audience and scopes
-// in the form body of a client_credentials grant to <domain>/oauth2/token.
-// No request is made until the first API call.
-func newManagementClient(cfg clientConfig) (*management_api.Client, error) {
+// newManagementClient builds the official Management API client and a plain
+// HTTP client sharing its tokens. Tokens are requested the same way as the
+// legacy SDK: credentials, audience and scopes in the form body of a
+// client_credentials grant to <domain>/oauth2/token. No request is made
+// until the first API call.
+func newManagementClient(cfg clientConfig) (*management_api.Client, *managementHTTP, error) {
 	domain := strings.TrimRight(cfg.Domain, "/")
 
 	oauthConfig := clientcredentials.Config{
@@ -95,12 +82,19 @@ func newManagementClient(cfg clientConfig) (*management_api.Client, error) {
 	// Configure returns, so it must not be tied to that context.
 	tokens := oauthConfig.TokenSource(context.Background())
 
-	client, err := management_api.NewClient(domain, &tokenSecuritySource{tokens: tokens})
+	client, err := management_api.NewClient(domain, &tokenSecuritySource{tokens: tokens},
+		management_api.WithClient(&http.Client{Transport: &successStatusTransport{base: http.DefaultTransport}}),
+	)
 	if err != nil {
-		return nil, fmt.Errorf("could not create Kinde Management API client: %w", err)
+		return nil, nil, fmt.Errorf("could not create Kinde Management API client: %w", err)
 	}
 
-	return client, nil
+	httpClient := &managementHTTP{
+		domain: domain,
+		client: &http.Client{Transport: &oauth2.Transport{Source: tokens}},
+	}
+
+	return client, httpClient, nil
 }
 
 // tokenSecuritySource supplies a cached client_credentials access token to

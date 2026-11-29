@@ -10,11 +10,9 @@ require (
 	github.com/hashicorp/terraform-plugin-log v0.11.0
 	github.com/hashicorp/terraform-plugin-testing v1.16.0
 	github.com/kinde-oss/kinde-go v0.3.0
-	github.com/nxt-fwd/kinde-go v0.0.8
+	github.com/nyaruka/phonenumbers v1.8.1
 	golang.org/x/oauth2 v0.38.0
 )
-
-// replace github.com/nxt-fwd/kinde-go => ../kinde-go
 
 // TODO(before merge): remove once kinde-oss/kinde-go releases the regenerated
 // Management API client (trust_mode, GetAPIApplicationScopes), then require it.
@@ -64,14 +62,10 @@ require (
 	github.com/mitchellh/go-wordwrap v1.0.1 // indirect
 	github.com/mitchellh/mapstructure v1.5.0 // indirect
 	github.com/mitchellh/reflectwalk v1.0.2 // indirect
-	github.com/nyaruka/phonenumbers v1.8.1 // indirect
 	github.com/ogen-go/ogen v1.24.0 // indirect
 	github.com/oklog/run v1.2.0 // indirect
 	github.com/segmentio/asm v1.2.1 // indirect
 	github.com/shopspring/decimal v1.4.0 // indirect
-	github.com/tidwall/gjson v1.20.0 // indirect
-	github.com/tidwall/match v1.2.0 // indirect
-	github.com/tidwall/pretty v1.2.2 // indirect
 	github.com/vmihailenco/msgpack v4.0.4+incompatible // indirect
 	github.com/vmihailenco/msgpack/v5 v5.4.1 // indirect
 	github.com/vmihailenco/tagparser/v2 v2.0.0 // indirect

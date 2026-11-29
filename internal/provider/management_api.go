@@ -21,8 +21,8 @@ type managementAPIError struct {
 }
 
 type managementAPIErrorDetail struct {
-	Code    string
-	Message string
+	Code    string `json:"code"`
+	Message string `json:"message"`
 }
 
 func (e *managementAPIError) Error() string {

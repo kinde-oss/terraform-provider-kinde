@@ -18,7 +18,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-framework/types/basetypes"
-	"github.com/nxt-fwd/kinde-go/api/roles"
+	"github.com/kinde-oss/kinde-go/kinde/management_api"
 )
 
 var (
@@ -31,27 +31,33 @@ func NewRoleResource() resource.Resource {
 }
 
 type RoleResource struct {
-	client *roles.Client
+	client *management_api.Client
+	http   *managementHTTP
+}
+
+// rolePermission is one entry of a role's permission list.
+type rolePermission struct {
+	ID string `json:"id"`
 }
 
 // rolePermissionsPage adapts a raw /api/v1/roles/{id}/permissions response
 // page to the shared getAllPages pagination helper.
 type rolePermissionsPage struct {
-	Code        string             `json:"code"`
-	Message     string             `json:"message"`
-	NextToken   string             `json:"next_token"`
-	Permissions []roles.Permission `json:"permissions"`
+	Code        string           `json:"code"`
+	Message     string           `json:"message"`
+	NextToken   string           `json:"next_token"`
+	Permissions []rolePermission `json:"permissions"`
 }
 
-func (p rolePermissionsPage) getData() []roles.Permission { return p.Permissions }
+func (p rolePermissionsPage) getData() []rolePermission { return p.Permissions }
 
 func (p rolePermissionsPage) getNextToken() string { return p.NextToken }
 
 // Compile-time assertion that rolePermissionsPage satisfies kindePage. This
 // also keeps static analysis tools that don't fully trace generic
-// instantiations (e.g. getAllPages[roles.Permission, rolePermissionsPage])
+// instantiations (e.g. getAllPages[rolePermission, rolePermissionsPage])
 // from flagging getData/getNextToken as unused.
-var _ kindePage[roles.Permission] = rolePermissionsPage{}
+var _ kindePage[rolePermission] = rolePermissionsPage{}
 
 type nonEmptyStringSetValidator struct{}
 
@@ -138,7 +144,8 @@ func (r *RoleResource) Configure(_ context.Context, req resource.ConfigureReques
 		return
 	}
 
-	r.client = clients.Legacy.Roles
+	r.client = clients.Management
+	r.http = clients.HTTP
 }
 
 func diffPermissions(desired, current []string) ([]string, []string) {
@@ -181,8 +188,7 @@ func (r *RoleResource) Create(ctx context.Context, req resource.CreateRequest, r
 	}
 
 	// Create role with basic details first
-	createParams := expandRoleCreateParams(plan)
-	role, err := r.client.Create(ctx, createParams)
+	created, err := expectResponse[*management_api.CreateRolesResponse](r.client.CreateRole(ctx, management_api.NewOptCreateRoleReq(expandRoleCreateRequest(plan))))
 	if err != nil {
 		resp.Diagnostics.AddError(
 			"Error Creating Role",
@@ -190,10 +196,17 @@ func (r *RoleResource) Create(ctx context.Context, req resource.CreateRequest, r
 		)
 		return
 	}
-	createdRoleID := role.ID
+	createdRoleID := created.Role.Value.ID.Value
+	if createdRoleID == "" {
+		resp.Diagnostics.AddError(
+			"Error Creating Role",
+			"Kinde did not return an ID for the created role.",
+		)
+		return
+	}
 
 	// Get the complete role data
-	role, err = r.getRole(ctx, createdRoleID)
+	role, err := r.getRole(ctx, createdRoleID)
 	if err != nil {
 		if cleanupErr := r.cleanupRoleOnCreateFailure(ctx, createdRoleID); cleanupErr != nil {
 			resp.Diagnostics.AddWarning(
@@ -220,18 +233,7 @@ func (r *RoleResource) Create(ctx context.Context, req resource.CreateRequest, r
 		// Normalize permissions for consistent ordering and to drop invalid empty IDs.
 		sorted := normalizeRolePermissions(permissions)
 
-		permissionItems := make([]roles.UpdatePermissionItem, len(sorted))
-		for i, p := range sorted {
-			permissionItems[i] = roles.UpdatePermissionItem{
-				ID: p,
-			}
-		}
-
-		updatePermParams := roles.UpdatePermissionsParams{
-			Permissions: permissionItems,
-		}
-
-		_, err = r.client.UpdatePermissions(ctx, createdRoleID, updatePermParams)
+		err = r.addPermissions(ctx, createdRoleID, sorted)
 		if err != nil {
 			if cleanupErr := r.cleanupRoleOnCreateFailure(ctx, createdRoleID); cleanupErr != nil {
 				resp.Diagnostics.AddWarning(
@@ -281,7 +283,7 @@ func (r *RoleResource) cleanupRoleOnCreateFailure(ctx context.Context, roleID st
 		return nil
 	}
 
-	if err := r.client.Delete(ctx, roleID); err != nil && !isNotFoundError(err) {
+	if err := r.deleteRole(ctx, roleID); err != nil && !isNotFoundError(err) {
 		return err
 	}
 
@@ -339,8 +341,10 @@ func (r *RoleResource) Update(ctx context.Context, req resource.UpdateRequest, r
 	}
 
 	// First update role details
-	updateParams := expandRoleUpdateParams(plan)
-	_, err := r.client.Update(ctx, plan.ID.ValueString(), updateParams)
+	_, err := expectResponse[*management_api.SuccessResponse](r.client.UpdateRoles(ctx,
+		management_api.NewOptUpdateRolesReq(expandRoleUpdateRequest(plan)),
+		management_api.UpdateRolesParams{RoleID: plan.ID.ValueString()},
+	))
 	if err != nil {
 		resp.Diagnostics.AddError(
 			"Error Updating Role",
@@ -373,7 +377,10 @@ func (r *RoleResource) Update(ctx context.Context, req resource.UpdateRequest, r
 
 	// First remove permissions that are in state but not in plan.
 	for _, statePerm := range permsToRemove {
-		err = r.client.RemovePermission(ctx, plan.ID.ValueString(), statePerm)
+		_, err = expectResponse[*management_api.SuccessResponse](r.client.RemoveRolePermission(ctx, management_api.RemoveRolePermissionParams{
+			RoleID:       plan.ID.ValueString(),
+			PermissionID: statePerm,
+		}))
 		if err != nil {
 			if containsAnyErrorCode(err, "INVALID_PERMISSION_ID", "INVALID_PERMISSION_ID_ROLE") {
 				continue
@@ -387,16 +394,7 @@ func (r *RoleResource) Update(ctx context.Context, req resource.UpdateRequest, r
 	}
 
 	if len(permsToAdd) > 0 {
-		permissionItems := make([]roles.UpdatePermissionItem, len(permsToAdd))
-		for i, permission := range permsToAdd {
-			permissionItems[i] = roles.UpdatePermissionItem{ID: permission}
-		}
-
-		updatePermParams := roles.UpdatePermissionsParams{
-			Permissions: permissionItems,
-		}
-
-		_, err = r.client.UpdatePermissions(ctx, plan.ID.ValueString(), updatePermParams)
+		err = r.addPermissions(ctx, plan.ID.ValueString(), permsToAdd)
 		if err != nil {
 			resp.Diagnostics.AddError(
 				"Error Adding Permissions",
@@ -438,7 +436,7 @@ func (r *RoleResource) Delete(ctx context.Context, req resource.DeleteRequest, r
 		return
 	}
 
-	if err := r.client.Delete(ctx, state.ID.ValueString()); err != nil {
+	if err := r.deleteRole(ctx, state.ID.ValueString()); err != nil {
 		if isNotFoundError(err) {
 			return
 		}
@@ -478,39 +476,36 @@ func (r *RoleResource) ImportState(ctx context.Context, req resource.ImportState
 
 // getRole reads a role's core fields and fully paginated permission list.
 //
-// The kinde-go SDK's roles.Client.Get makes a single, non-paginated request
-// to /api/v1/roles/{id}/permissions, silently truncating roles that have
-// more permissions than fit on one page. This bypasses that by fetching the
-// role's core fields directly and separately walking every permissions page
-// via the shared getAllPages helper.
-func (r *RoleResource) getRole(ctx context.Context, id string) (*roles.Role, error) {
-	endpoint := fmt.Sprintf("/api/v1/roles/%s", url.PathEscape(id))
-	req, err := r.client.NewRequest(ctx, http.MethodGet, endpoint, nil, nil)
+// GET /api/v1/roles/{id}/permissions is paginated, and a single request
+// silently truncates roles that have more permissions than fit on one page,
+// so every permissions page is walked via the shared getAllPages helper.
+func (r *RoleResource) getRole(ctx context.Context, id string) (*kindeRole, error) {
+	res, err := expectResponse[*management_api.GetRoleResponse](r.client.GetRole(ctx, management_api.GetRoleParams{RoleID: id}))
 	if err != nil {
 		return nil, err
 	}
-
-	var response struct {
-		Code    string     `json:"code"`
-		Message string     `json:"message"`
-		Role    roles.Role `json:"role"`
-	}
-	if err := r.client.DoRequest(req, &response); err != nil {
-		return nil, err
+	if !res.Role.Set {
+		return nil, &managementAPIError{StatusCode: http.StatusNotFound, Response: "role not found"}
 	}
 
 	permissionIDs, err := r.getRolePermissions(ctx, id)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get role permissions: %w", err)
 	}
-	response.Role.Permissions = permissionIDs
 
-	return &response.Role, nil
+	role := res.Role.Value
+	return &kindeRole{
+		ID:          role.ID.Value,
+		Name:        role.Name.Value,
+		Key:         role.Key.Value,
+		Description: role.Description.Value,
+		Permissions: permissionIDs,
+	}, nil
 }
 
 func (r *RoleResource) getRolePermissions(ctx context.Context, roleID string) ([]string, error) {
 	endpoint := fmt.Sprintf("/api/v1/roles/%s/permissions", url.PathEscape(roleID))
-	permissions, err := getAllPages[roles.Permission, rolePermissionsPage](ctx, r.client, endpoint, nil)
+	permissions, err := getAllPages[rolePermission, rolePermissionsPage](ctx, r.http, endpoint, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -521,4 +516,23 @@ func (r *RoleResource) getRolePermissions(ctx context.Context, roleID string) ([
 	}
 
 	return permissionIDs, nil
+}
+
+// addPermissions adds the permissions to the role.
+func (r *RoleResource) addPermissions(ctx context.Context, roleID string, permissionIDs []string) error {
+	items := make([]management_api.UpdateRolePermissionsReqPermissionsItem, len(permissionIDs))
+	for i, id := range permissionIDs {
+		items[i] = management_api.UpdateRolePermissionsReqPermissionsItem{ID: management_api.NewOptString(id)}
+	}
+
+	_, err := expectResponse[*management_api.UpdateRolePermissionsResponse](r.client.UpdateRolePermissions(ctx,
+		&management_api.UpdateRolePermissionsReq{Permissions: items},
+		management_api.UpdateRolePermissionsParams{RoleID: roleID},
+	))
+	return err
+}
+
+func (r *RoleResource) deleteRole(ctx context.Context, id string) error {
+	_, err := expectResponse[*management_api.SuccessResponse](r.client.DeleteRole(ctx, management_api.DeleteRoleParams{RoleID: id}))
+	return err
 }

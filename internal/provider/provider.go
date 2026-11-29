@@ -71,15 +71,15 @@ func (p *KindeProvider) Configure(ctx context.Context, req provider.ConfigureReq
 
 	cfg := resolveClientConfig(data)
 
-	management, err := newManagementClient(cfg)
+	management, httpClient, err := newManagementClient(cfg)
 	if err != nil {
 		resp.Diagnostics.AddError("Unable to Create Kinde Client", err.Error())
 		return
 	}
 
 	clients := &Clients{
-		Legacy:     newLegacyClient(ctx, cfg),
 		Management: management,
+		HTTP:       httpClient,
 	}
 
 	resp.DataSourceData = clients

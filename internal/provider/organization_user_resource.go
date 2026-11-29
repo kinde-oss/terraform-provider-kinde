@@ -14,7 +14,6 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/types"
-	"github.com/nxt-fwd/kinde-go/api/organizations"
 )
 
 var (
@@ -27,7 +26,7 @@ func NewOrganizationUserResource() resource.Resource {
 }
 
 type OrganizationUserResource struct {
-	client *organizations.Client
+	client organizationMemberships
 }
 
 func (r *OrganizationUserResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
@@ -82,7 +81,7 @@ func (r *OrganizationUserResource) Configure(_ context.Context, req resource.Con
 		return
 	}
 
-	r.client = clients.Legacy.Organizations
+	r.client = organizationMemberships{client: clients.Management}
 }
 
 func (r *OrganizationUserResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
@@ -108,7 +107,7 @@ func (r *OrganizationUserResource) Create(ctx context.Context, req resource.Crea
 
 	// Check if the user is already a member so Create is idempotent.
 	// GetUserRoles returns an error when the membership is missing.
-	_, err := r.client.GetUserRoles(ctx, orgCode, userID)
+	_, err := r.client.getUserRoles(ctx, orgCode, userID)
 	memberExists := err == nil
 	if err != nil && !isNotFoundError(err) && !isUserNotInOrganizationError(err) {
 		resp.Diagnostics.AddError(
@@ -121,11 +120,7 @@ func (r *OrganizationUserResource) Create(ctx context.Context, req resource.Crea
 	addedMembershipThisRun := false
 	if !memberExists {
 		// First, add user to organization without roles
-		params := organizations.AddUsersParams{
-			Users: []organizations.AddUser{{ID: userID}},
-		}
-
-		err := r.client.AddUsers(ctx, orgCode, params)
+		err := r.client.addUser(ctx, orgCode, userID)
 		if err != nil {
 			// If the user was added concurrently, treat conflict as success.
 			if !hasStatusCode(err, http.StatusConflict) {
@@ -142,7 +137,7 @@ func (r *OrganizationUserResource) Create(ctx context.Context, req resource.Crea
 
 	// Then, if roles are specified, add them one by one
 	for _, roleID := range roles {
-		err := r.client.AddUserRole(ctx, orgCode, userID, roleID)
+		err := r.client.addUserRole(ctx, orgCode, userID, roleID)
 		if err != nil {
 			// Best-effort rollback if membership was created in this call.
 			if addedMembershipThisRun {
@@ -178,7 +173,7 @@ func (r *OrganizationUserResource) Read(ctx context.Context, req resource.ReadRe
 	}
 
 	// Get user roles to verify membership
-	roles, err := r.client.GetUserRoles(ctx, state.OrganizationCode.ValueString(), state.UserID.ValueString())
+	roles, err := r.client.getUserRoles(ctx, state.OrganizationCode.ValueString(), state.UserID.ValueString())
 	if err != nil {
 		if isNotFoundError(err) || isUserNotInOrganizationError(err) {
 			resp.State.RemoveResource(ctx)
@@ -224,7 +219,7 @@ func (r *OrganizationUserResource) Update(ctx context.Context, req resource.Upda
 	// Handle role updates
 	if !plan.Roles.Equal(state.Roles) {
 		// Get current roles from API to ensure we have the latest state
-		currentRoles, err := r.client.GetUserRoles(ctx, state.OrganizationCode.ValueString(), state.UserID.ValueString())
+		currentRoles, err := r.client.getUserRoles(ctx, state.OrganizationCode.ValueString(), state.UserID.ValueString())
 		if err != nil {
 			resp.Diagnostics.AddError(
 				"Error Reading Current Roles",
@@ -259,7 +254,7 @@ func (r *OrganizationUserResource) Update(ctx context.Context, req resource.Upda
 				}
 			}
 			if !found {
-				err := r.client.RemoveUserRole(ctx, state.OrganizationCode.ValueString(), state.UserID.ValueString(), roleID)
+				err := r.client.removeUserRole(ctx, state.OrganizationCode.ValueString(), state.UserID.ValueString(), roleID)
 				if err != nil {
 					resp.Diagnostics.AddError(
 						"Error Removing Role",
@@ -280,7 +275,7 @@ func (r *OrganizationUserResource) Update(ctx context.Context, req resource.Upda
 				}
 			}
 			if !found {
-				err := r.client.AddUserRole(ctx, state.OrganizationCode.ValueString(), state.UserID.ValueString(), roleID)
+				err := r.client.addUserRole(ctx, state.OrganizationCode.ValueString(), state.UserID.ValueString(), roleID)
 				if err != nil {
 					resp.Diagnostics.AddError(
 						"Error Adding Role",
@@ -318,18 +313,7 @@ func (r *OrganizationUserResource) Delete(ctx context.Context, req resource.Dele
 }
 
 func (r *OrganizationUserResource) removeUserFromOrganization(ctx context.Context, organizationCode, userID string) error {
-	endpoint := fmt.Sprintf("/api/v1/organizations/%s/users/%s", organizationCode, userID)
-	request, err := r.client.NewRequest(ctx, "DELETE", endpoint, nil, nil)
-	if err != nil {
-		return err
-	}
-
-	var response struct {
-		Code    string `json:"code"`
-		Message string `json:"message"`
-	}
-
-	return r.client.DoRequest(request, &response)
+	return r.client.removeUser(ctx, organizationCode, userID)
 }
 
 func (r *OrganizationUserResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {

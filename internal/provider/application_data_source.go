@@ -10,7 +10,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
 	"github.com/hashicorp/terraform-plugin-framework/datasource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/types"
-	"github.com/nxt-fwd/kinde-go/api/applications"
+	"github.com/kinde-oss/kinde-go/kinde/management_api"
 )
 
 var _ datasource.DataSource = &ApplicationDataSource{}
@@ -20,7 +20,7 @@ func NewApplicationDataSource() datasource.DataSource {
 }
 
 type ApplicationDataSource struct {
-	client *applications.Client
+	client *management_api.Client
 }
 
 func (d *ApplicationDataSource) Metadata(ctx context.Context, req datasource.MetadataRequest, resp *datasource.MetadataResponse) {
@@ -70,7 +70,7 @@ func (d *ApplicationDataSource) Configure(ctx context.Context, req datasource.Co
 		return
 	}
 
-	d.client = clients.Legacy.Applications
+	d.client = clients.Management
 }
 
 func (d *ApplicationDataSource) Read(ctx context.Context, req datasource.ReadRequest, resp *datasource.ReadResponse) {
@@ -81,7 +81,7 @@ func (d *ApplicationDataSource) Read(ctx context.Context, req datasource.ReadReq
 		return
 	}
 
-	app, err := d.client.Get(ctx, state.ID.ValueString())
+	app, err := getApplication(ctx, d.client, state.ID.ValueString())
 	if err != nil {
 		resp.Diagnostics.AddError(
 			"Error Reading Application",
@@ -90,10 +90,10 @@ func (d *ApplicationDataSource) Read(ctx context.Context, req datasource.ReadReq
 		return
 	}
 
-	state.Name = types.StringValue(app.Name)
-	state.Type = types.StringValue(string(app.Type))
-	state.ClientID = types.StringValue(app.ClientID)
-	state.ClientSecret = types.StringValue(app.ClientSecret)
+	state.Name = types.StringValue(app.Name.Value)
+	state.Type = types.StringValue(string(app.Type.Value))
+	state.ClientID = types.StringValue(app.ClientID.Value)
+	state.ClientSecret = types.StringValue(app.ClientSecret.Value)
 
 	diags = resp.State.Set(ctx, &state)
 	resp.Diagnostics.Append(diags...)
