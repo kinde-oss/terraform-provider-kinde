@@ -9,14 +9,10 @@ require (
 	github.com/hashicorp/terraform-plugin-go v0.31.0
 	github.com/hashicorp/terraform-plugin-log v0.11.0
 	github.com/hashicorp/terraform-plugin-testing v1.16.0
-	github.com/kinde-oss/kinde-go v0.3.0
+	github.com/kinde-oss/kinde-go v0.4.0
 	github.com/nyaruka/phonenumbers v1.8.1
 	golang.org/x/oauth2 v0.38.0
 )
-
-// TODO(before merge): remove once kinde-oss/kinde-go releases the regenerated
-// Management API client (trust_mode, GetAPIApplicationScopes), then require it.
-replace github.com/kinde-oss/kinde-go => ../kinde-go
 
 require (
 	github.com/ProtonMail/go-crypto v1.5.2 // indirect
