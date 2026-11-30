@@ -256,15 +256,48 @@ func TestSuccessStatusTransportAcceptsAnySuccess(t *testing.T) {
 	}
 }
 
-func TestReadsTolerateValuesTheSpecDoesNotList(t *testing.T) {
-	_, clients := newWireServer(t, 200, `{"code":"OK","api":{"id":"api_1","name":"Orders","audience":"https://orders",
+func TestGetAPIDecodesNullScopes(t *testing.T) {
+	// Kinde returns "scopes": null for an API without scopes, which the
+	// generated client cannot decode.
+	wire, clients := newWireServer(t, 200, `{"code":"OK","api":{"id":"api_1","name":"Orders","audience":"https://orders",
+		"is_management_api":false,"scopes":null,
 		"applications":[{"id":"app_1","name":"DCR app","type":"Dynamic client registration","is_active":true}]}}`)
 
-	api, err := getAPI(context.Background(), clients.Management, "api_1")
+	api, err := getAPI(context.Background(), clients.HTTP, "api_1")
 	if err != nil {
 		t.Fatalf("getAPI() error = %v", err)
 	}
-	if got := string(api.Applications[0].Type.Value); got != "Dynamic client registration" {
-		t.Fatalf("application type = %q", got)
+
+	want := kindeAPI{ID: "api_1", Name: "Orders", Audience: "https://orders", Applications: []kindeAPIApplication{{ID: "app_1", IsActive: true}}}
+	if !reflect.DeepEqual(api, want) {
+		t.Fatalf("api = %+v, want %+v", api, want)
+	}
+	if req := wire.only(); req.Method != http.MethodGet || req.Path != "/api/v1/apis/api_1" {
+		t.Fatalf("request = %s %s", req.Method, req.Path)
+	}
+}
+
+func TestManagementClientKeepsKindeErrors(t *testing.T) {
+	// GetOrganizationUserRoles documents no 400 response, so without
+	// responseTransport the generated client would drop the body and the
+	// error code with it.
+	_, clients := newWireServer(t, 400, `{"errors":[{"code":"USER_NOT_IN_ORGANIZATION","message":"User is not in organization"}]}`)
+	_, err := organizationMemberships{client: clients.Management}.getUserRoles(context.Background(), "org_1", "kp_1")
+	if !isUserNotInOrganizationError(err) || !hasStatusCode(err, http.StatusBadRequest) {
+		t.Fatalf("getUserRoles() error = %v, want a 400 USER_NOT_IN_ORGANIZATION error", err)
+	}
+
+	// A documented error status is reported the same way.
+	_, clients = newWireServer(t, 404, `{"errors":[{"code":"USER_NOT_FOUND","message":"No user"}]}`)
+	err = (&UserResource{client: clients.Management}).deleteUser(context.Background(), "kp_1")
+	if !isNotFoundError(err) || !containsAnyErrorCode(err, "USER_NOT_FOUND") {
+		t.Fatalf("deleteUser() error = %v, want a 404 USER_NOT_FOUND error", err)
+	}
+
+	// An error without Kinde's errors field keeps the body as the message.
+	_, clients = newWireServer(t, 502, `Bad Gateway`)
+	err = (&UserResource{client: clients.Management}).deleteUser(context.Background(), "kp_1")
+	if !hasStatusCode(err, http.StatusBadGateway) || !containsAnyErrorCode(err, "Bad Gateway") {
+		t.Fatalf("deleteUser() error = %v, want a 502 with the body", err)
 	}
 }

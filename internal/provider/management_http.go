@@ -71,17 +71,8 @@ func (c *managementHTTP) DoRequest(req *http.Request, result any) error {
 		return fmt.Errorf("%s %s: failed to read response body: %w", req.Method, req.URL.Path, err)
 	}
 
-	var body struct {
-		Errors json.RawMessage `json:"errors"`
-	}
-	_ = json.Unmarshal(raw, &body)
-
-	if res.StatusCode >= http.StatusBadRequest || len(body.Errors) > 0 && string(body.Errors) != "null" {
-		apiErr := &managementAPIError{StatusCode: res.StatusCode, Errors: decodeErrorDetails(body.Errors)}
-		if len(apiErr.Errors) == 0 && len(raw) > 0 {
-			apiErr.Errors = []managementAPIErrorDetail{{Message: strings.TrimSpace(string(raw))}}
-		}
-		return fmt.Errorf("%s %s: %w", req.Method, req.URL.Path, apiErr)
+	if res.StatusCode >= http.StatusBadRequest || hasErrorsField(raw) {
+		return fmt.Errorf("%s %s: %w", req.Method, req.URL.Path, responseError(res.StatusCode, raw))
 	}
 
 	if result != nil && len(raw) > 0 {
@@ -91,6 +82,31 @@ func (c *managementHTTP) DoRequest(req *http.Request, result any) error {
 	}
 
 	return nil
+}
+
+// hasErrorsField reports whether a response body has a non-null "errors"
+// field, which Kinde sometimes returns with a success status.
+func hasErrorsField(raw []byte) bool {
+	var body struct {
+		Errors json.RawMessage `json:"errors"`
+	}
+	_ = json.Unmarshal(raw, &body)
+	return len(body.Errors) > 0 && string(body.Errors) != "null"
+}
+
+// responseError turns a failed response into a *managementAPIError with
+// Kinde's error codes and messages, or the raw body when it has none.
+func responseError(status int, raw []byte) *managementAPIError {
+	var body struct {
+		Errors json.RawMessage `json:"errors"`
+	}
+	_ = json.Unmarshal(raw, &body)
+
+	apiErr := &managementAPIError{StatusCode: status, Errors: decodeErrorDetails(body.Errors)}
+	if len(apiErr.Errors) == 0 && len(bytes.TrimSpace(raw)) > 0 {
+		apiErr.Errors = []managementAPIErrorDetail{{Message: strings.TrimSpace(string(raw))}}
+	}
+	return apiErr
 }
 
 // decodeErrorDetails reads Kinde's "errors" field, which is a list of

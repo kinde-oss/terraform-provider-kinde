@@ -4,6 +4,7 @@
 package provider
 
 import (
+	"fmt"
 	"io"
 	"net/http"
 	"regexp"
@@ -25,19 +26,39 @@ var documentedCreatedResponses = []struct {
 	{http.MethodPost, regexp.MustCompile(`^/api/v1/users/[^/]+/identities$`)},
 }
 
-// successStatusTransport lets the generated client accept any 2xx success,
-// as the legacy SDK did. The generated client only decodes the one success
-// status the spec documents for each operation and treats any other 2xx as
-// an error, so this rewrites a 2xx response to the documented status, and
-// gives an empty success body an empty JSON object to decode.
-type successStatusTransport struct {
+// responseTransport adapts Kinde's responses to the generated client, which
+// only handles the statuses the published spec documents for each operation.
+//
+// A 2xx response is rewritten to the documented success status, and an empty
+// success body becomes an empty JSON object, so any success decodes, as it
+// did with the legacy SDK.
+//
+// A response of 400 or above is returned as a *managementAPIError with
+// Kinde's error codes and messages. The generated client discards the body
+// of a status the spec does not document, which would leave only "unexpected
+// status code", and lose codes such as USER_NOT_IN_ORGANIZATION that the
+// provider checks for.
+type responseTransport struct {
 	base http.RoundTripper
 }
 
-func (t *successStatusTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+func (t *responseTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	res, err := t.base.RoundTrip(req)
-	if err != nil || res.StatusCode < 200 || res.StatusCode > 299 {
-		return res, err
+	if err != nil {
+		return nil, err
+	}
+
+	if res.StatusCode >= http.StatusBadRequest {
+		defer func() { _ = res.Body.Close() }()
+		raw, err := io.ReadAll(res.Body)
+		if err != nil {
+			return nil, fmt.Errorf("failed to read response body: %w", err)
+		}
+		return nil, responseError(res.StatusCode, raw)
+	}
+
+	if res.StatusCode < 200 || res.StatusCode > 299 {
+		return res, nil
 	}
 
 	want := documentedSuccessStatus(req.Method, req.URL.Path)

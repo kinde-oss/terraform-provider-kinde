@@ -10,7 +10,6 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
 	"github.com/hashicorp/terraform-plugin-framework/datasource/schema"
 	"github.com/hashicorp/terraform-plugin-log/tflog"
-	"github.com/kinde-oss/kinde-go/kinde/management_api"
 )
 
 var _ datasource.DataSource = (*APIDataSource)(nil)
@@ -20,7 +19,7 @@ func NewAPIDataSource() datasource.DataSource {
 }
 
 type APIDataSource struct {
-	client *management_api.Client
+	http *managementHTTP
 }
 
 func (d *APIDataSource) Metadata(ctx context.Context, req datasource.MetadataRequest, resp *datasource.MetadataResponse) {
@@ -62,7 +61,7 @@ func (d *APIDataSource) Configure(ctx context.Context, req datasource.ConfigureR
 		return
 	}
 
-	d.client = clients.Management
+	d.http = clients.HTTP
 }
 
 func (d *APIDataSource) Read(ctx context.Context, req datasource.ReadRequest, resp *datasource.ReadResponse) {
@@ -75,13 +74,13 @@ func (d *APIDataSource) Read(ctx context.Context, req datasource.ReadRequest, re
 
 	tflog.Debug(ctx, "Reading API", map[string]any{"id": id})
 
-	api, err := getAPI(ctx, d.client, id)
+	api, err := getAPI(ctx, d.http, id)
 	if err != nil {
 		resp.Diagnostics.AddError("Failed to get API", err.Error())
 		return
 	}
 
-	tflog.Debug(ctx, "Read API", map[string]any{"id": api.ID.Value, "name": api.Name.Value})
+	tflog.Debug(ctx, "Read API", map[string]any{"id": api.ID, "name": api.Name})
 
 	state := flattenAPIDataSource(api)
 

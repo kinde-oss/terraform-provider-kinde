@@ -6,9 +6,9 @@ package provider
 import (
 	"context"
 	"net/http"
+	"net/url"
 
 	"github.com/hashicorp/terraform-plugin-framework/types"
-	"github.com/kinde-oss/kinde-go/kinde/management_api"
 )
 
 type APIResourceModel struct {
@@ -18,12 +18,12 @@ type APIResourceModel struct {
 	IsManagementAPI types.Bool   `tfsdk:"is_management_api"`
 }
 
-func flattenAPIResource(api management_api.GetAPIResponseAPI) APIResourceModel {
+func flattenAPIResource(api kindeAPI) APIResourceModel {
 	return APIResourceModel{
-		ID:              types.StringValue(api.ID.Value),
-		Name:            types.StringValue(api.Name.Value),
-		Audience:        types.StringValue(api.Audience.Value),
-		IsManagementAPI: types.BoolValue(api.IsManagementAPI.Value),
+		ID:              types.StringValue(api.ID),
+		Name:            types.StringValue(api.Name),
+		Audience:        types.StringValue(api.Audience),
+		IsManagementAPI: types.BoolValue(api.IsManagementAPI),
 	}
 }
 
@@ -33,22 +33,48 @@ type APIDataSourceModel struct {
 	Audience types.String `tfsdk:"audience"`
 }
 
-func flattenAPIDataSource(api management_api.GetAPIResponseAPI) APIDataSourceModel {
+func flattenAPIDataSource(api kindeAPI) APIDataSourceModel {
 	return APIDataSourceModel{
-		ID:       types.StringValue(api.ID.Value),
-		Name:     types.StringValue(api.Name.Value),
-		Audience: types.StringValue(api.Audience.Value),
+		ID:       types.StringValue(api.ID),
+		Name:     types.StringValue(api.Name),
+		Audience: types.StringValue(api.Audience),
 	}
 }
 
+// kindeAPI is an API as GET /api/v1/apis/{api_id} returns it. APIs are read
+// with plain HTTP because Kinde returns "scopes": null for an API without
+// scopes, which the published spec does not allow, so the generated client
+// fails to decode the response.
+type kindeAPI struct {
+	ID              string                `json:"id"`
+	Name            string                `json:"name"`
+	Audience        string                `json:"audience"`
+	IsManagementAPI bool                  `json:"is_management_api"`
+	Applications    []kindeAPIApplication `json:"applications"`
+}
+
+// kindeAPIApplication is an application listed on an API. IsActive is true
+// when the application is authorized for the API.
+type kindeAPIApplication struct {
+	ID       string `json:"id"`
+	IsActive bool   `json:"is_active"`
+}
+
 // getAPI reads an API, returning a 404 error when Kinde returns no API.
-func getAPI(ctx context.Context, client *management_api.Client, id string) (management_api.GetAPIResponseAPI, error) {
-	res, err := expectResponse[*management_api.GetAPIResponse](client.GetAPI(ctx, management_api.GetAPIParams{APIID: id}))
+func getAPI(ctx context.Context, client *managementHTTP, id string) (kindeAPI, error) {
+	req, err := client.NewRequest(ctx, http.MethodGet, "/api/v1/apis/"+url.PathEscape(id), nil, nil)
 	if err != nil {
-		return management_api.GetAPIResponseAPI{}, err
+		return kindeAPI{}, err
 	}
-	if !res.API.Set {
-		return management_api.GetAPIResponseAPI{}, &managementAPIError{StatusCode: http.StatusNotFound, Response: "API not found"}
+
+	var res struct {
+		API *kindeAPI `json:"api"`
 	}
-	return res.API.Value, nil
+	if err := client.DoRequest(req, &res); err != nil {
+		return kindeAPI{}, err
+	}
+	if res.API == nil {
+		return kindeAPI{}, &managementAPIError{StatusCode: http.StatusNotFound, Response: "API not found"}
+	}
+	return *res.API, nil
 }

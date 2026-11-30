@@ -27,6 +27,7 @@ func NewAPIApplicationAuthorizationResource() resource.Resource {
 
 type APIApplicationAuthorizationResource struct {
 	client *management_api.Client
+	http   *managementHTTP
 }
 
 type apiApplicationAuthorizationResourceModel struct {
@@ -79,6 +80,7 @@ func (r *APIApplicationAuthorizationResource) Configure(_ context.Context, req r
 	}
 
 	r.client = clients.Management
+	r.http = clients.HTTP
 }
 
 func (r *APIApplicationAuthorizationResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
@@ -107,7 +109,7 @@ func (r *APIApplicationAuthorizationResource) Read(ctx context.Context, req reso
 		return
 	}
 
-	api, err := expectResponse[*management_api.GetAPIResponse](r.client.GetAPI(ctx, management_api.GetAPIParams{APIID: state.APIID.ValueString()}))
+	api, err := getAPI(ctx, r.http, state.APIID.ValueString())
 	if err != nil {
 		if isNotFoundError(err) {
 			resp.State.RemoveResource(ctx)
@@ -122,9 +124,9 @@ func (r *APIApplicationAuthorizationResource) Read(ctx context.Context, req reso
 
 	// Check the application is still authorized
 	authorized := false
-	for _, application := range api.API.Value.Applications {
-		if application.ID.Value == state.ApplicationID.ValueString() {
-			authorized = application.IsActive.Set && !application.IsActive.Null && application.IsActive.Value
+	for _, application := range api.Applications {
+		if application.ID == state.ApplicationID.ValueString() {
+			authorized = application.IsActive
 			break
 		}
 	}

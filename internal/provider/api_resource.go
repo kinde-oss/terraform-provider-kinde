@@ -27,6 +27,7 @@ func NewAPIResource() resource.Resource {
 
 type APIResource struct {
 	client *management_api.Client
+	http   *managementHTTP
 }
 
 func (r *APIResource) Metadata(ctx context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
@@ -76,6 +77,7 @@ func (r *APIResource) Configure(ctx context.Context, req resource.ConfigureReque
 	}
 
 	r.client = clients.Management
+	r.http = clients.HTTP
 }
 
 func (r *APIResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
@@ -108,7 +110,7 @@ func (r *APIResource) Create(ctx context.Context, req resource.CreateRequest, re
 	}
 
 	// Get the created API to populate computed fields
-	api, err := getAPI(ctx, r.client, apiID)
+	api, err := getAPI(ctx, r.http, apiID)
 	if err != nil {
 		if cleanupErr := r.cleanupAPIOnCreateFailure(ctx, apiID); cleanupErr != nil {
 			resp.Diagnostics.AddWarning(
@@ -156,7 +158,7 @@ func (r *APIResource) Read(ctx context.Context, req resource.ReadRequest, resp *
 		return
 	}
 
-	api, err := getAPI(ctx, r.client, state.ID.ValueString())
+	api, err := getAPI(ctx, r.http, state.ID.ValueString())
 	if err != nil {
 		if isNotFoundError(err) {
 			resp.State.RemoveResource(ctx)

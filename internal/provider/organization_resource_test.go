@@ -42,8 +42,6 @@ func TestAccOrganizationResource(t *testing.T) {
 					resource.TestCheckResourceAttr("kinde_organization.test", "name", testName+"-updated"),
 					resource.TestCheckResourceAttrSet("kinde_organization.test", "code"),
 					resource.TestCheckResourceAttr("kinde_organization.test", "background_color_dark", "#101010"),
-					resource.TestCheckTypeSetElemAttr("kinde_organization.test", "allowed_domains.*", testName+".example.com"),
-					resource.TestCheckResourceAttr("kinde_organization.test", "is_auto_join_domain_list", "true"),
 				),
 			},
 			// Delete testing automatically occurs in TestCase
@@ -59,13 +57,15 @@ resource "kinde_organization" "test" {
 `, name)
 }
 
+// testAccOrganizationResourceConfigUpdate leaves out allowed_domains: Kinde
+// rejects it with PLAN_LIMIT_REACHED on plans that cannot restrict domains,
+// which includes the acceptance test environment. TestOrganizationResourceFake
+// covers it.
 func testAccOrganizationResourceConfigUpdate(name string) string {
 	return fmt.Sprintf(`
 resource "kinde_organization" "test" {
-	name                     = "%[1]s-updated"
-	background_color_dark    = "#101010"
-	allowed_domains          = ["%[1]s.example.com"]
-	is_auto_join_domain_list = true
+	name                  = "%[1]s-updated"
+	background_color_dark = "#101010"
 }
 `, name)
 }

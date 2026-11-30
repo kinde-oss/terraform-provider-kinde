@@ -10,10 +10,10 @@ import (
 	"strings"
 )
 
-// managementAPIError is a non-success response from the official Management
-// API client. The generated client returns documented error statuses (400,
-// 403, 429, ...) as typed responses rather than errors; this turns them back
-// into an error that isNotFoundError and containsAnyErrorCode understand.
+// managementAPIError is a failed Management API request, carrying the status
+// and Kinde's error codes so that isNotFoundError and containsAnyErrorCode
+// can inspect it. responseTransport returns one for every response of 400 or
+// above; expectResponse also builds one from a typed error response.
 type managementAPIError struct {
 	StatusCode int
 	Response   string

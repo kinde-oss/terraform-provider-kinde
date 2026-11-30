@@ -83,7 +83,7 @@ func newManagementClient(cfg clientConfig) (*management_api.Client, *managementH
 	tokens := oauthConfig.TokenSource(context.Background())
 
 	client, err := management_api.NewClient(domain, &tokenSecuritySource{tokens: tokens},
-		management_api.WithClient(&http.Client{Transport: &successStatusTransport{base: http.DefaultTransport}}),
+		management_api.WithClient(&http.Client{Transport: &responseTransport{base: http.DefaultTransport}}),
 	)
 	if err != nil {
 		return nil, nil, fmt.Errorf("could not create Kinde Management API client: %w", err)
