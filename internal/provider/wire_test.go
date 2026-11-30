@@ -301,3 +301,14 @@ func TestManagementClientKeepsKindeErrors(t *testing.T) {
 		t.Fatalf("deleteUser() error = %v, want a 502 with the body", err)
 	}
 }
+
+func TestGetAPIWithoutAPIIsNotNotFound(t *testing.T) {
+	// A success without an API must not read as a deletion, which would
+	// remove the API from state.
+	_, clients := newWireServer(t, 200, `{"code":"OK"}`)
+
+	_, err := getAPI(context.Background(), clients.HTTP, "api_1")
+	if err == nil || isNotFoundError(err) {
+		t.Fatalf("getAPI() error = %v, want an error that is not a not-found", err)
+	}
+}

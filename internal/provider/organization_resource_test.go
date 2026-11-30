@@ -5,6 +5,7 @@ package provider
 
 import (
 	"fmt"
+	"regexp"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-testing/helper/acctest"
@@ -78,6 +79,15 @@ func TestOrganizationResourceFake(t *testing.T) {
 	resource.UnitTest(t, resource.TestCase{
 		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
 		Steps: []resource.TestStep{
+			{
+				Config: fake.providerConfig() + `
+resource "kinde_organization" "test" {
+  name        = "Acme"
+  sender_name = ""
+}
+`,
+				ExpectError: regexp.MustCompile(`sender_name must not be empty`),
+			},
 			{
 				Config: fake.providerConfig() + `
 resource "kinde_organization" "test" {

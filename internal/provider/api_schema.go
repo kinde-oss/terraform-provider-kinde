@@ -5,6 +5,7 @@ package provider
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/url"
 
@@ -60,7 +61,8 @@ type kindeAPIApplication struct {
 	IsActive bool   `json:"is_active"`
 }
 
-// getAPI reads an API, returning a 404 error when Kinde returns no API.
+// getAPI reads an API. A successful response without an API is an error, not
+// a not-found, so a malformed response cannot remove an API from state.
 func getAPI(ctx context.Context, client *managementHTTP, id string) (kindeAPI, error) {
 	req, err := client.NewRequest(ctx, http.MethodGet, "/api/v1/apis/"+url.PathEscape(id), nil, nil)
 	if err != nil {
@@ -74,7 +76,7 @@ func getAPI(ctx context.Context, client *managementHTTP, id string) (kindeAPI, e
 		return kindeAPI{}, err
 	}
 	if res.API == nil {
-		return kindeAPI{}, &managementAPIError{StatusCode: http.StatusNotFound, Response: "API not found"}
+		return kindeAPI{}, fmt.Errorf("GET %s: unexpected response: no API in the response body", req.URL.Path)
 	}
 	return *res.API, nil
 }

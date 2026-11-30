@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/kinde-oss/kinde-go/kinde/management_api"
@@ -59,6 +60,10 @@ func configOrEnv(value types.String, envKey string) string {
 	return os.Getenv(envKey)
 }
 
+// tokenRequestTimeout bounds each access token request, so an unresponsive
+// token endpoint fails the operation instead of blocking Terraform.
+var tokenRequestTimeout = 30 * time.Second
+
 // newManagementClient builds the official Management API client and a plain
 // HTTP client sharing its tokens. Tokens are requested the same way as the
 // legacy SDK: credentials, audience and scopes in the form body of a
@@ -79,8 +84,11 @@ func newManagementClient(cfg clientConfig) (*management_api.Client, *managementH
 	}
 
 	// The token source outlives Configure, whose context is cancelled once
-	// Configure returns, so it must not be tied to that context.
-	tokens := oauthConfig.TokenSource(context.Background())
+	// Configure returns, so it must not be tied to that context. Token
+	// requests therefore cannot use a request's context either, so they get
+	// their own timeout.
+	tokenCtx := context.WithValue(context.Background(), oauth2.HTTPClient, &http.Client{Timeout: tokenRequestTimeout})
+	tokens := oauthConfig.TokenSource(tokenCtx)
 
 	client, err := management_api.NewClient(domain, &tokenSecuritySource{tokens: tokens},
 		management_api.WithClient(&http.Client{Transport: &responseTransport{base: http.DefaultTransport}}),

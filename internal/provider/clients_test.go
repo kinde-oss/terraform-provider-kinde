@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/kinde-oss/kinde-go/kinde/management_api"
@@ -110,5 +111,43 @@ func TestNewManagementClientAuthenticatesRequests(t *testing.T) {
 
 	if got := tokenRequests.Load(); got != 1 {
 		t.Fatalf("token requests = %d, want 1 (token should be cached)", got)
+	}
+}
+
+func TestTokenRequestsTimeOut(t *testing.T) {
+	t.Cleanup(func(previous time.Duration) func() {
+		return func() { tokenRequestTimeout = previous }
+	}(tokenRequestTimeout))
+	tokenRequestTimeout = 100 * time.Millisecond
+
+	// The token endpoint never answers until the test ends.
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	}))
+	t.Cleanup(server.Close)
+	t.Cleanup(func() { close(release) })
+
+	client, _, err := newManagementClient(clientConfig{Domain: server.URL, ClientID: "id", ClientSecret: "secret"})
+	if err != nil {
+		t.Fatalf("newManagementClient() error = %v", err)
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := client.GetOrganization(context.Background(), management_api.GetOrganizationParams{Code: "org_123"})
+		done <- err
+	}()
+
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("GetOrganization() error = nil, want a token timeout")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("GetOrganization() still blocked on the token request after 5s")
 	}
 }

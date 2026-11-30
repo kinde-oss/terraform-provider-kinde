@@ -16,6 +16,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/setplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-log/tflog"
 	"github.com/kinde-oss/kinde-go/kinde/management_api"
@@ -75,6 +76,32 @@ func optionalComputedString(description string) schema.StringAttribute {
 			stringplanmodifier.UseStateForUnknown(),
 		},
 	}
+}
+
+// notEmpty rejects an empty string for attr. The provider does not send
+// empty values, so "" would never reach Kinde and the previous value would
+// read back.
+func notEmpty(attr schema.StringAttribute) schema.StringAttribute {
+	attr.Validators = append(attr.Validators, notEmptyStringValidator{})
+	return attr
+}
+
+type notEmptyStringValidator struct{}
+
+func (notEmptyStringValidator) Description(context.Context) string {
+	return "must not be empty"
+}
+
+func (v notEmptyStringValidator) MarkdownDescription(ctx context.Context) string {
+	return v.Description(ctx)
+}
+
+func (notEmptyStringValidator) ValidateString(_ context.Context, req validator.StringRequest, resp *validator.StringResponse) {
+	if req.ConfigValue.IsNull() || req.ConfigValue.IsUnknown() || req.ConfigValue.ValueString() != "" {
+		return
+	}
+	resp.Diagnostics.AddAttributeError(req.Path, "Invalid Attribute Value",
+		fmt.Sprintf("%s must not be empty. Remove the attribute to leave the current value unchanged.", req.Path))
 }
 
 func optionalComputedBool(description string) schema.BoolAttribute {
@@ -149,8 +176,8 @@ func (r *OrganizationResource) Schema(_ context.Context, _ resource.SchemaReques
 				Description: "Whether multi-factor authentication is required for members of the organization." + writeOnlySettingNote,
 				Optional:    true,
 			},
-			"sender_name":  optionalComputedString("The name emails to organization members are sent from."),
-			"sender_email": optionalComputedString("The email address emails to organization members are sent from."),
+			"sender_name":  notEmpty(optionalComputedString("The name emails to organization members are sent from.")),
+			"sender_email": notEmpty(optionalComputedString("The email address emails to organization members are sent from.")),
 			"is_suspended": optionalComputedBool("Whether the organization is suspended."),
 			"created_on": schema.StringAttribute{
 				Description: "The timestamp when the organization was created.",
