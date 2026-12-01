@@ -249,10 +249,66 @@ func TestSuccessStatusTransportAcceptsAnySuccess(t *testing.T) {
 		t.Fatalf("role ID = %q, want role_1", got)
 	}
 
-	// DeleteRole is documented as 200 OK; a 204 with no body must succeed.
-	_, clients = newWireServer(t, 204, ``)
-	if _, err := expectResponse[*management_api.SuccessResponse](clients.Management.DeleteRole(context.Background(), management_api.DeleteRoleParams{RoleID: "role_1"})); err != nil {
-		t.Fatalf("DeleteRole() error = %v", err)
+	// DeleteRole is documented as 200 OK; a 204 or a 200 with no body must
+	// succeed.
+	for _, status := range []int{http.StatusNoContent, http.StatusOK} {
+		_, clients = newWireServer(t, status, ``)
+		if _, err := expectResponse[*management_api.SuccessResponse](clients.Management.DeleteRole(context.Background(), management_api.DeleteRoleParams{RoleID: "role_1"})); err != nil {
+			t.Fatalf("DeleteRole() with an empty %d error = %v", status, err)
+		}
+	}
+}
+
+func TestManagementClientRejectsSuccessWithErrors(t *testing.T) {
+	// Kinde sometimes rejects a request with 200 and an errors body; the
+	// generated client must not report it as a success.
+	_, clients := newWireServer(t, 200, `{"code":"OK","errors":[{"code":"ROLE_KEY_EXISTS","message":"Key already in use"}]}`)
+	_, err := expectResponse[*management_api.CreateRolesResponse](clients.Management.CreateRole(context.Background(),
+		management_api.NewOptCreateRoleReq(management_api.CreateRoleReq{Name: management_api.NewOptString("Admin")}),
+	))
+	if !containsAnyErrorCode(err, "ROLE_KEY_EXISTS") {
+		t.Fatalf("CreateRole() error = %v, want ROLE_KEY_EXISTS", err)
+	}
+}
+
+func TestListConnectionsFollowsPages(t *testing.T) {
+	// Kinde pages connections by ID: has_more says another page exists,
+	// starting_after asks for the page after the given connection.
+	pages := map[string]string{
+		"":       `{"code":"OK","has_more":true,"connections":[{"id":"conn_1","name":"one"},{"id":"conn_2","name":"two"}]}`,
+		"conn_2": `{"code":"OK","has_more":false,"connections":[{"id":"conn_3","name":"three"}]}`,
+	}
+	var queries []string
+	server := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		rw.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/oauth2/token" {
+			_, _ = io.WriteString(rw, `{"access_token":"wire-token","token_type":"bearer","expires_in":3600}`)
+			return
+		}
+		queries = append(queries, r.URL.RawQuery)
+		_, _ = io.WriteString(rw, pages[r.URL.Query().Get("starting_after")])
+	}))
+	t.Cleanup(server.Close)
+
+	_, httpClient, err := newManagementClient(clientConfig{Domain: server.URL, ClientID: "id", ClientSecret: "secret"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := listConnections(context.Background(), httpClient)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var ids []string
+	for _, connection := range got {
+		ids = append(ids, connection.ID)
+	}
+	if want := []string{"conn_1", "conn_2", "conn_3"}; !reflect.DeepEqual(ids, want) {
+		t.Fatalf("connection IDs = %v, want %v", ids, want)
+	}
+	if want := []string{"page_size=100", "page_size=100&starting_after=conn_2"}; !reflect.DeepEqual(queries, want) {
+		t.Fatalf("queries = %v, want %v", queries, want)
 	}
 }
 

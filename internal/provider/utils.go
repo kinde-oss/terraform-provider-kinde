@@ -37,6 +37,13 @@ func isUserNotInOrganizationError(err error) bool {
 	return containsAnyErrorCode(err, "USER_NOT_IN_ORGANIZATION")
 }
 
+// isApplicationNotAuthorizedError reports whether Kinde refused a request
+// because the application is not authorized for the API. Revoking an
+// authorization also removes the application's scope grants.
+func isApplicationNotAuthorizedError(err error) bool {
+	return containsAnyErrorCode(err, "APPLICATION_NOT_AUTHORIZED")
+}
+
 func containsAnyErrorCode(err error, codes ...string) bool {
 	if err == nil {
 		return false

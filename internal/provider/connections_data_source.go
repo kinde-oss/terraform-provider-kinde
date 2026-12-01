@@ -113,7 +113,7 @@ func (d *ConnectionsDataSource) Read(ctx context.Context, req datasource.ReadReq
 	}
 
 	// Get all connections
-	conns, err := listConnections(ctx, d.client, "/api/v1/connections")
+	conns, err := listConnections(ctx, d.client)
 	if err != nil {
 		resp.Diagnostics.AddError("Client Error", fmt.Sprintf("Unable to read connections, got error: %s", err))
 		return

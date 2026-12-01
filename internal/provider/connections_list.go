@@ -21,23 +21,54 @@ type listedConnection struct {
 	Strategy    string `json:"strategy"`
 }
 
-// listConnections reads one page of a connection list endpoint.
-func listConnections(ctx context.Context, client *managementHTTP, endpoint string) ([]listedConnection, error) {
-	req, err := client.NewRequest(ctx, http.MethodGet, endpoint, nil, nil)
+// connectionsPageSize is the page size requested from GET /api/v1/connections,
+// which returns 10 connections per page by default.
+const connectionsPageSize = "100"
+
+// listConnections reads every connection, requesting the page after the last
+// connection received while Kinde reports has_more.
+func listConnections(ctx context.Context, client *managementHTTP) ([]listedConnection, error) {
+	query := url.Values{"page_size": {connectionsPageSize}}
+
+	var connections []listedConnection
+	for {
+		page, hasMore, err := getConnectionsPage(ctx, client, "/api/v1/connections", query)
+		if err != nil {
+			return nil, err
+		}
+		connections = append(connections, page...)
+
+		if !hasMore || len(page) == 0 {
+			return connections, nil
+		}
+		last := page[len(page)-1].ID
+		if last == query.Get("starting_after") {
+			return nil, fmt.Errorf("GET /api/v1/connections: has_more is set but the page after %s returned no new connections", last)
+		}
+		query.Set("starting_after", last)
+	}
+}
+
+// listApplicationConnections reads an application's connections. The
+// endpoint is not paginated and returns all of them.
+func listApplicationConnections(ctx context.Context, client *managementHTTP, applicationID string) ([]listedConnection, error) {
+	connections, _, err := getConnectionsPage(ctx, client, fmt.Sprintf("/api/v1/applications/%s/connections", url.PathEscape(applicationID)), nil)
+	return connections, err
+}
+
+func getConnectionsPage(ctx context.Context, client *managementHTTP, endpoint string, query url.Values) ([]listedConnection, bool, error) {
+	req, err := client.NewRequest(ctx, http.MethodGet, endpoint, query, nil)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 
 	var response struct {
 		Connections []listedConnection `json:"connections"`
+		HasMore     bool               `json:"has_more"`
 	}
 	if err := client.DoRequest(req, &response); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 
-	return response.Connections, nil
-}
-
-func listApplicationConnections(ctx context.Context, client *managementHTTP, applicationID string) ([]listedConnection, error) {
-	return listConnections(ctx, client, fmt.Sprintf("/api/v1/applications/%s/connections", url.PathEscape(applicationID)))
+	return response.Connections, response.HasMore, nil
 }

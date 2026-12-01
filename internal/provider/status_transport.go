@@ -4,11 +4,11 @@
 package provider
 
 import (
+	"bytes"
 	"fmt"
 	"io"
 	"net/http"
 	"regexp"
-	"strings"
 )
 
 // documentedCreatedResponses are the requests the provider makes whose
@@ -27,17 +27,16 @@ var documentedCreatedResponses = []struct {
 }
 
 // responseTransport adapts Kinde's responses to the generated client, which
-// only handles the statuses the published spec documents for each operation.
+// only handles the statuses and bodies the published spec documents.
 //
-// A 2xx response is rewritten to the documented success status, and an empty
-// success body becomes an empty JSON object, so any success decodes, as it
-// did with the legacy SDK.
+// A response of 400 or above, or a success whose body has an "errors" field,
+// is returned as a *managementAPIError with Kinde's error codes and messages,
+// as the legacy SDK reported them. The generated client would otherwise
+// discard the body of a status the spec does not document, leaving only
+// "unexpected status code", and would accept a success that carries errors.
 //
-// A response of 400 or above is returned as a *managementAPIError with
-// Kinde's error codes and messages. The generated client discards the body
-// of a status the spec does not document, which would leave only "unexpected
-// status code", and lose codes such as USER_NOT_IN_ORGANIZATION that the
-// provider checks for.
+// Any other 2xx response is rewritten to the documented success status, and
+// an empty body becomes an empty JSON object, so every success decodes.
 type responseTransport struct {
 	base http.RoundTripper
 }
@@ -47,34 +46,31 @@ func (t *responseTransport) RoundTrip(req *http.Request) (*http.Response, error)
 	if err != nil {
 		return nil, err
 	}
+	if res.StatusCode < http.StatusOK || res.StatusCode >= http.StatusMultipleChoices && res.StatusCode < http.StatusBadRequest {
+		return res, nil
+	}
 
-	if res.StatusCode >= http.StatusBadRequest {
-		defer func() { _ = res.Body.Close() }()
-		raw, err := io.ReadAll(res.Body)
-		if err != nil {
-			return nil, fmt.Errorf("failed to read response body: %w", err)
-		}
+	raw, err := io.ReadAll(res.Body)
+	_ = res.Body.Close()
+	if err != nil {
+		return nil, fmt.Errorf("failed to read response body: %w", err)
+	}
+
+	if res.StatusCode >= http.StatusBadRequest || hasErrorsField(raw) {
 		return nil, responseError(res.StatusCode, raw)
 	}
 
-	if res.StatusCode < 200 || res.StatusCode > 299 {
-		return res, nil
-	}
-
-	want := documentedSuccessStatus(req.Method, req.URL.Path)
-	if res.StatusCode == want {
-		return res, nil
-	}
-
-	if res.StatusCode == http.StatusNoContent || res.ContentLength == 0 {
-		_ = res.Body.Close()
-		res.Body = io.NopCloser(strings.NewReader("{}"))
-		res.ContentLength = 2
+	if len(bytes.TrimSpace(raw)) == 0 {
+		raw = []byte("{}")
 		res.Header = res.Header.Clone()
 		res.Header.Set("Content-Type", "application/json")
 	}
+	res.Body = io.NopCloser(bytes.NewReader(raw))
+	res.ContentLength = int64(len(raw))
+
+	want := documentedSuccessStatus(req.Method, req.URL.Path)
 	res.StatusCode = want
-	res.Status = http.StatusText(want)
+	res.Status = fmt.Sprintf("%d %s", want, http.StatusText(want))
 
 	return res, nil
 }

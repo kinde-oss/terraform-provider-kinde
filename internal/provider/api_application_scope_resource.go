@@ -125,7 +125,7 @@ func (r *APIApplicationScopeResource) Read(ctx context.Context, req resource.Rea
 		ApplicationID: state.ApplicationID.ValueString(),
 	}))
 	if err != nil {
-		if isNotFoundError(err) {
+		if isNotFoundError(err) || isApplicationNotAuthorizedError(err) {
 			resp.State.RemoveResource(ctx)
 			return
 		}
@@ -176,7 +176,7 @@ func (r *APIApplicationScopeResource) Delete(ctx context.Context, req resource.D
 		ApplicationID: state.ApplicationID.ValueString(),
 		ScopeID:       state.ScopeID.ValueString(),
 	}))
-	if err != nil && !isNotFoundError(err) {
+	if err != nil && !isNotFoundError(err) && !isApplicationNotAuthorizedError(err) {
 		resp.Diagnostics.AddError(
 			"Error Revoking API Scope",
 			fmt.Sprintf("Could not revoke scope ID %s of API ID %s from application ID %s: %s", state.ScopeID.ValueString(), state.APIID.ValueString(), state.ApplicationID.ValueString(), err),

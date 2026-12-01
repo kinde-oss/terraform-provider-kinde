@@ -89,6 +89,28 @@ data "kinde_api_scopes" "orders" {
 				ImportState:       true,
 				ImportStateVerify: true,
 			},
+			// Revoking the authorization outside Terraform also removes the
+			// grant, and Kinde then answers grant reads with
+			// APPLICATION_NOT_AUTHORIZED. The next apply restores both.
+			{
+				PreConfig: func() {
+					fake.mu.Lock()
+					defer fake.mu.Unlock()
+					api := fake.apis["api_orders"]
+					api.applications["app_m2m"] = false
+					delete(api.grants, "app_m2m")
+				},
+				Config: config("Read all orders"),
+				Check: func(*terraform.State) error {
+					fake.mu.Lock()
+					defer fake.mu.Unlock()
+					api := fake.apis["api_orders"]
+					if _, granted := api.grants["app_m2m"]["scope_0001"]; !api.applications["app_m2m"] || !granted {
+						return fmt.Errorf("apply did not restore the revoked authorization and grant: authorized=%t grants=%v", api.applications["app_m2m"], api.grants["app_m2m"])
+					}
+					return nil
+				},
+			},
 		},
 	})
 }
