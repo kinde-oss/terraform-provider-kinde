@@ -13,8 +13,6 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/types"
-	"github.com/nxt-fwd/kinde-go"
-	"github.com/nxt-fwd/kinde-go/api/organizations"
 )
 
 var (
@@ -27,7 +25,7 @@ func NewUserRoleResource() resource.Resource {
 }
 
 type UserRoleResource struct {
-	client *organizations.Client
+	client organizationMemberships
 }
 
 type UserRoleResourceModel struct {
@@ -75,16 +73,16 @@ func (r *UserRoleResource) Configure(_ context.Context, req resource.ConfigureRe
 		return
 	}
 
-	client, ok := req.ProviderData.(*kinde.Client)
+	clients, ok := req.ProviderData.(*Clients)
 	if !ok {
 		resp.Diagnostics.AddError(
 			"Unexpected Resource Configure Type",
-			fmt.Sprintf("Expected *kinde.Client, got: %T. Please report this issue to the provider developers.", req.ProviderData),
+			fmt.Sprintf("Expected *provider.Clients, got: %T. Please report this issue to the provider developers.", req.ProviderData),
 		)
 		return
 	}
 
-	r.client = client.Organizations
+	r.client = organizationMemberships{client: clients.Management}
 }
 
 func (r *UserRoleResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
@@ -96,7 +94,7 @@ func (r *UserRoleResource) Create(ctx context.Context, req resource.CreateReques
 	}
 
 	// Check if user has any roles in the organization (this verifies membership)
-	_, err := r.client.GetUserRoles(ctx, plan.OrganizationCode.ValueString(), plan.UserID.ValueString())
+	_, err := r.client.getUserRoles(ctx, plan.OrganizationCode.ValueString(), plan.UserID.ValueString())
 	if err != nil {
 		if isUserNotInOrganizationError(err) {
 			resp.Diagnostics.AddError(
@@ -120,7 +118,7 @@ func (r *UserRoleResource) Create(ctx context.Context, req resource.CreateReques
 	}
 
 	// Assign role to user
-	err = r.client.AddUserRole(ctx, plan.OrganizationCode.ValueString(), plan.UserID.ValueString(), plan.RoleID.ValueString())
+	err = r.client.addUserRole(ctx, plan.OrganizationCode.ValueString(), plan.UserID.ValueString(), plan.RoleID.ValueString())
 	if err != nil {
 		resp.Diagnostics.AddError(
 			"Error Assigning Role to User",
@@ -150,7 +148,7 @@ func (r *UserRoleResource) Read(ctx context.Context, req resource.ReadRequest, r
 	}
 
 	// Get user's roles
-	userRoles, err := r.client.GetUserRoles(ctx, state.OrganizationCode.ValueString(), state.UserID.ValueString())
+	userRoles, err := r.client.getUserRoles(ctx, state.OrganizationCode.ValueString(), state.UserID.ValueString())
 	if err != nil {
 		if isNotFoundError(err) {
 			resp.State.RemoveResource(ctx)
@@ -201,7 +199,7 @@ func (r *UserRoleResource) Delete(ctx context.Context, req resource.DeleteReques
 		return
 	}
 
-	err := r.client.RemoveUserRole(ctx, state.OrganizationCode.ValueString(), state.UserID.ValueString(), state.RoleID.ValueString())
+	err := r.client.removeUserRole(ctx, state.OrganizationCode.ValueString(), state.UserID.ValueString(), state.RoleID.ValueString())
 	if err != nil {
 		if isNotFoundError(err) {
 			return

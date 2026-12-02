@@ -13,8 +13,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/types"
-	"github.com/nxt-fwd/kinde-go"
-	"github.com/nxt-fwd/kinde-go/api/applications"
+	"github.com/kinde-oss/kinde-go/kinde/management_api"
 )
 
 var (
@@ -27,7 +26,8 @@ func NewApplicationConnectionResource() resource.Resource {
 }
 
 type ApplicationConnectionResource struct {
-	client *applications.Client
+	client *management_api.Client
+	http   *managementHTTP
 }
 
 type applicationConnectionResourceModel struct {
@@ -69,16 +69,17 @@ func (r *ApplicationConnectionResource) Configure(_ context.Context, req resourc
 		return
 	}
 
-	client, ok := req.ProviderData.(*kinde.Client)
+	clients, ok := req.ProviderData.(*Clients)
 	if !ok {
 		resp.Diagnostics.AddError(
 			"Unexpected Resource Configure Type",
-			fmt.Sprintf("Expected *kinde.Client, got: %T. Please report this issue to the provider developers.", req.ProviderData),
+			fmt.Sprintf("Expected *provider.Clients, got: %T. Please report this issue to the provider developers.", req.ProviderData),
 		)
 		return
 	}
 
-	r.client = client.Applications
+	r.client = clients.Management
+	r.http = clients.HTTP
 }
 
 func (r *ApplicationConnectionResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
@@ -90,7 +91,10 @@ func (r *ApplicationConnectionResource) Create(ctx context.Context, req resource
 	}
 
 	// Enable the connection
-	err := r.client.EnableConnection(ctx, plan.ApplicationID.ValueString(), plan.ConnectionID.ValueString())
+	_, err := expectResponse[*management_api.EnableConnectionOK](r.client.EnableConnection(ctx, management_api.EnableConnectionParams{
+		ApplicationID: plan.ApplicationID.ValueString(),
+		ConnectionID:  plan.ConnectionID.ValueString(),
+	}))
 	if err != nil {
 		resp.Diagnostics.AddError(
 			"Error Enabling Connection",
@@ -115,7 +119,7 @@ func (r *ApplicationConnectionResource) Read(ctx context.Context, req resource.R
 	}
 
 	// Get application connections
-	connections, err := r.client.GetConnections(ctx, state.ApplicationID.ValueString())
+	connections, err := listApplicationConnections(ctx, r.http, state.ApplicationID.ValueString())
 	if err != nil {
 		if isNotFoundError(err) {
 			resp.State.RemoveResource(ctx)
@@ -167,7 +171,10 @@ func (r *ApplicationConnectionResource) Delete(ctx context.Context, req resource
 		return
 	}
 
-	err := r.client.DisableConnection(ctx, state.ApplicationID.ValueString(), state.ConnectionID.ValueString())
+	_, err := expectResponse[*management_api.SuccessResponse](r.client.RemoveConnection(ctx, management_api.RemoveConnectionParams{
+		ApplicationID: state.ApplicationID.ValueString(),
+		ConnectionID:  state.ConnectionID.ValueString(),
+	}))
 	if err != nil {
 		if isNotFoundError(err) {
 			return

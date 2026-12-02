@@ -5,11 +5,13 @@ package provider
 
 import (
 	"fmt"
+	"reflect"
+	"regexp"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-testing/helper/acctest"
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
-	"github.com/nxt-fwd/kinde-go/api/connections"
+	"github.com/hashicorp/terraform-plugin-testing/terraform"
 )
 
 func TestAccConnectionResource_OAuth2(t *testing.T) {
@@ -25,7 +27,7 @@ func TestAccConnectionResource_OAuth2(t *testing.T) {
 				Check: resource.ComposeAggregateTestCheckFunc(
 					resource.TestCheckResourceAttr("kinde_connection.oauth2", "name", testID),
 					resource.TestCheckResourceAttr("kinde_connection.oauth2", "display_name", "Test OAuth2 Connection"),
-					resource.TestCheckResourceAttr("kinde_connection.oauth2", "strategy", string(connections.StrategyOAuth2Google)),
+					resource.TestCheckResourceAttr("kinde_connection.oauth2", "strategy", "oauth2:google"),
 					resource.TestCheckResourceAttr("kinde_connection.oauth2", "options.client_id", "test-client-id"),
 					resource.TestCheckResourceAttr("kinde_connection.oauth2", "options.client_secret", "test-client-secret"),
 				),
@@ -48,7 +50,7 @@ func TestAccConnectionResource_OAuth2(t *testing.T) {
 				Check: resource.ComposeAggregateTestCheckFunc(
 					resource.TestCheckResourceAttr("kinde_connection.oauth2", "name", testID),
 					resource.TestCheckResourceAttr("kinde_connection.oauth2", "display_name", "Test OAuth2 Connection"),
-					resource.TestCheckResourceAttr("kinde_connection.oauth2", "strategy", string(connections.StrategyOAuth2Google)),
+					resource.TestCheckResourceAttr("kinde_connection.oauth2", "strategy", "oauth2:google"),
 					resource.TestCheckNoResourceAttr("kinde_connection.oauth2", "options.client_id"),
 					resource.TestCheckNoResourceAttr("kinde_connection.oauth2", "options.client_secret"),
 				),
@@ -59,9 +61,10 @@ func TestAccConnectionResource_OAuth2(t *testing.T) {
 				Check: resource.ComposeAggregateTestCheckFunc(
 					resource.TestCheckResourceAttr("kinde_connection.oauth2", "name", testID),
 					resource.TestCheckResourceAttr("kinde_connection.oauth2", "display_name", "Updated OAuth2 Connection"),
-					resource.TestCheckResourceAttr("kinde_connection.oauth2", "strategy", string(connections.StrategyOAuth2Google)),
+					resource.TestCheckResourceAttr("kinde_connection.oauth2", "strategy", "oauth2:google"),
 					resource.TestCheckResourceAttr("kinde_connection.oauth2", "options.client_id", "updated-client-id"),
 					resource.TestCheckResourceAttr("kinde_connection.oauth2", "options.client_secret", "updated-client-secret"),
+					resource.TestCheckResourceAttr("kinde_connection.oauth2", "options.trust_mode", "validate"),
 				),
 			},
 		},
@@ -293,6 +296,7 @@ resource "kinde_connection" "oauth2" {
 	options = {
 		client_id     = "updated-client-id"
 		client_secret = "updated-client-secret"
+		trust_mode    = "validate"
 	}
 }
 `, name)
@@ -371,4 +375,66 @@ resource "kinde_connection" "empty_to_populated" {
 	}
 }
 `, name)
+}
+
+// TestConnectionResourceFake checks what the provider sends to Kinde for
+// connection options, including trust_mode, which Kinde never returns.
+func TestConnectionResourceFake(t *testing.T) {
+	fake := newFakeKinde(t)
+
+	config := func(options string) string {
+		return fake.providerConfig() + `
+resource "kinde_connection" "google" {
+  name         = "google"
+  display_name = "Google"
+  strategy     = "oauth2:google"
+  options      = ` + options + `
+}
+`
+	}
+
+	sentOptions := func(want map[string]any) resource.TestCheckFunc {
+		return func(*terraform.State) error {
+			got, _ := fake.writeOnlyValue("conn_0001", "options")
+			if !reflect.DeepEqual(got, want) {
+				return fmt.Errorf("Kinde received options %v, want %v", got, want)
+			}
+			return nil
+		}
+	}
+
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				Config:      config(`{ trust_mode = "always" }`),
+				ExpectError: regexp.MustCompile(`trust_mode must be one of none, validate, trust`),
+			},
+			{
+				Config: config(`{ client_id = "id-1", client_secret = "secret-1", trust_mode = "trust" }`),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("kinde_connection.google", "id", "conn_0001"),
+					resource.TestCheckResourceAttr("kinde_connection.google", "options.trust_mode", "trust"),
+					sentOptions(map[string]any{"client_id": "id-1", "client_secret": "secret-1", "trust_mode": "trust"}),
+				),
+			},
+			{
+				Config: config(`{ trust_mode = "validate" }`),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("kinde_connection.google", "options.trust_mode", "validate"),
+					sentOptions(map[string]any{"trust_mode": "validate"}),
+				),
+			},
+			{
+				Config: config(`{}`),
+				Check:  sentOptions(map[string]any{}),
+			},
+			{
+				ResourceName:            "kinde_connection.google",
+				ImportState:             true,
+				ImportStateVerify:       true,
+				ImportStateVerifyIgnore: []string{"options"},
+			},
+		},
+	})
 }

@@ -11,15 +11,13 @@ import (
 	"net/url"
 	"reflect"
 	"testing"
-
-	"github.com/nxt-fwd/kinde-go"
 )
 
 // TestGetRoleUsesAllPermissionPages proves that RoleResource.getRole follows
 // next_token when reading a role's permissions, instead of relying on the
-// kinde-go SDK's roles.Client.Get, which only reads a single, non-paginated
-// page of /api/v1/roles/{id}/permissions and silently truncates roles with
-// more permissions than fit on one page.
+// single request, which only reads one page of
+// /api/v1/roles/{id}/permissions and silently truncates roles with more
+// permissions than fit on one page.
 func TestGetRoleUsesAllPermissionPages(t *testing.T) {
 	ctx := context.Background()
 	var permissionRequests []string
@@ -75,13 +73,17 @@ func TestGetRoleUsesAllPermissionPages(t *testing.T) {
 	}))
 	defer server.Close()
 
-	client := kinde.New(ctx, kinde.NewClientOptions().
-		WithDomain(server.URL).
-		WithAudience("audience").
-		WithClientID("client-id").
-		WithClientSecret("client-secret"))
+	management, httpClient, err := newManagementClient(clientConfig{
+		Domain:       server.URL,
+		Audience:     "audience",
+		ClientID:     "client-id",
+		ClientSecret: "client-secret",
+	})
+	if err != nil {
+		t.Fatalf("create client: %s", err)
+	}
 
-	roleResource := RoleResource{client: client.Roles}
+	roleResource := RoleResource{client: management, http: httpClient}
 	role, err := roleResource.getRole(ctx, "role_1")
 	if err != nil {
 		t.Fatalf("get role: %s", err)

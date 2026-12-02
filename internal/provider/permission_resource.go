@@ -6,14 +6,14 @@ package provider
 import (
 	"context"
 	"fmt"
+	"net/http"
 
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/types"
-	"github.com/nxt-fwd/kinde-go"
-	"github.com/nxt-fwd/kinde-go/api/permissions"
+	"github.com/kinde-oss/kinde-go/kinde/management_api"
 )
 
 var (
@@ -26,27 +26,28 @@ func NewPermissionResource() resource.Resource {
 }
 
 type PermissionResource struct {
-	client *permissions.Client
+	client *management_api.Client
+	http   *managementHTTP
 }
 
 // permissionsPage adapts a raw /api/v1/permissions response page to the
 // shared getAllPages pagination helper.
 type permissionsPage struct {
-	Code        string                   `json:"code"`
-	Message     string                   `json:"message"`
-	NextToken   string                   `json:"next_token"`
-	Permissions []permissions.Permission `json:"permissions"`
+	Code        string            `json:"code"`
+	Message     string            `json:"message"`
+	NextToken   string            `json:"next_token"`
+	Permissions []kindePermission `json:"permissions"`
 }
 
-func (p permissionsPage) getData() []permissions.Permission { return p.Permissions }
+func (p permissionsPage) getData() []kindePermission { return p.Permissions }
 
 func (p permissionsPage) getNextToken() string { return p.NextToken }
 
 // Compile-time assertion that permissionsPage satisfies kindePage. This also
 // keeps static analysis tools that don't fully trace generic instantiations
-// (e.g. getAllPages[permissions.Permission, permissionsPage]) from flagging
+// (e.g. getAllPages[kindePermission, permissionsPage]) from flagging
 // getData/getNextToken as unused.
-var _ kindePage[permissions.Permission] = permissionsPage{}
+var _ kindePage[kindePermission] = permissionsPage{}
 
 func (r *PermissionResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
 	resp.TypeName = req.ProviderTypeName + "_permission"
@@ -83,16 +84,17 @@ func (r *PermissionResource) Configure(_ context.Context, req resource.Configure
 		return
 	}
 
-	client, ok := req.ProviderData.(*kinde.Client)
+	clients, ok := req.ProviderData.(*Clients)
 	if !ok {
 		resp.Diagnostics.AddError(
 			"Unexpected Resource Configure Type",
-			fmt.Sprintf("Expected *kinde.Client, got: %T. Please report this issue to the provider developers.", req.ProviderData),
+			fmt.Sprintf("Expected *provider.Clients, got: %T. Please report this issue to the provider developers.", req.ProviderData),
 		)
 		return
 	}
 
-	r.client = client.Permissions
+	r.client = clients.Management
+	r.http = clients.HTTP
 }
 
 func (r *PermissionResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
@@ -103,8 +105,7 @@ func (r *PermissionResource) Create(ctx context.Context, req resource.CreateRequ
 		return
 	}
 
-	createParams := expandPermissionCreateParams(plan)
-	permission, err := r.client.Create(ctx, createParams)
+	permission, err := r.createPermission(ctx, expandPermissionPayload(plan))
 	if err != nil {
 		resp.Diagnostics.AddError(
 			"Error Creating Permission",
@@ -117,12 +118,7 @@ func (r *PermissionResource) Create(ctx context.Context, req resource.CreateRequ
 	plan.ID = types.StringValue(permission.ID)
 
 	// After creation, search for the permission to get its full details
-	searchParams := permissions.SearchParams{
-		Name: plan.Name.ValueString(),
-		Key:  plan.Key.ValueString(),
-	}
-
-	permission, err = r.client.Search(ctx, searchParams)
+	permission, err = r.findPermission(ctx, plan.Name.ValueString(), plan.Key.ValueString())
 	if err != nil {
 		if cleanupErr := r.cleanupPermissionOnCreateFailure(ctx, createdPermissionID); cleanupErr != nil {
 			resp.Diagnostics.AddWarning(
@@ -196,8 +192,15 @@ func (r *PermissionResource) Update(ctx context.Context, req resource.UpdateRequ
 		return
 	}
 
-	updateParams := expandPermissionUpdateParams(plan)
-	err := r.client.Update(ctx, plan.ID.ValueString(), updateParams)
+	payload := expandPermissionPayload(plan)
+	_, err := expectResponse[*management_api.SuccessResponse](r.client.UpdatePermissions(ctx,
+		management_api.NewOptUpdatePermissionsReq(management_api.UpdatePermissionsReq{
+			Name:        management_api.NewOptString(payload.Name),
+			Description: management_api.NewOptString(payload.Description),
+			Key:         management_api.NewOptString(payload.Key),
+		}),
+		management_api.UpdatePermissionsParams{PermissionID: plan.ID.ValueString()},
+	))
 	if err != nil {
 		resp.Diagnostics.AddError(
 			"Error Updating Permission",
@@ -207,12 +210,7 @@ func (r *PermissionResource) Update(ctx context.Context, req resource.UpdateRequ
 	}
 
 	// After update, search for the permission to get its latest state
-	searchParams := permissions.SearchParams{
-		Name: plan.Name.ValueString(),
-		Key:  plan.Key.ValueString(),
-	}
-
-	permission, err := r.client.Search(ctx, searchParams)
+	permission, err := r.findPermission(ctx, plan.Name.ValueString(), plan.Key.ValueString())
 	if err != nil {
 		resp.Diagnostics.AddError(
 			"Error Reading Updated Permission",
@@ -234,7 +232,7 @@ func (r *PermissionResource) Delete(ctx context.Context, req resource.DeleteRequ
 		return
 	}
 
-	if err := r.client.Delete(ctx, state.ID.ValueString()); err != nil {
+	if err := r.deletePermission(ctx, state.ID.ValueString()); err != nil {
 		if isNotFoundError(err) {
 			return
 		}
@@ -272,8 +270,49 @@ func (r *PermissionResource) ImportState(ctx context.Context, req resource.Impor
 	)
 }
 
-func (r *PermissionResource) listAllPermissions(ctx context.Context) ([]permissions.Permission, error) {
-	return getAllPages[permissions.Permission, permissionsPage](ctx, r.client, "/api/v1/permissions", nil)
+func (r *PermissionResource) listAllPermissions(ctx context.Context) ([]kindePermission, error) {
+	return getAllPages[kindePermission, permissionsPage](ctx, r.http, "/api/v1/permissions", nil)
+}
+
+// createPermission creates a permission and returns its ID. The published
+// spec describes the response as a bare success message, but Kinde also
+// returns the created permission, whose ID the rollback on a failed create
+// needs, so this uses plain HTTP.
+func (r *PermissionResource) createPermission(ctx context.Context, payload permissionPayload) (*kindePermission, error) {
+	req, err := r.http.NewRequest(ctx, http.MethodPost, "/api/v1/permissions", nil, payload)
+	if err != nil {
+		return nil, err
+	}
+
+	var response struct {
+		Permission kindePermission `json:"permission"`
+	}
+	if err := r.http.DoRequest(req, &response); err != nil {
+		return nil, err
+	}
+
+	return &response.Permission, nil
+}
+
+// findPermission returns the permission with the given name and key.
+func (r *PermissionResource) findPermission(ctx context.Context, name, key string) (*kindePermission, error) {
+	perms, err := r.listAllPermissions(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("failed to find permission with name %s and key %s: %w", name, key, err)
+	}
+
+	for _, permission := range perms {
+		if permission.Name == name && permission.Key == key {
+			return &permission, nil
+		}
+	}
+
+	return nil, fmt.Errorf("could not find permission with name %s and key %s", name, key)
+}
+
+func (r *PermissionResource) deletePermission(ctx context.Context, id string) error {
+	_, err := expectResponse[*management_api.SuccessResponse](r.client.DeletePermission(ctx, management_api.DeletePermissionParams{PermissionID: id}))
+	return err
 }
 
 func (r *PermissionResource) cleanupPermissionOnCreateFailure(ctx context.Context, permissionID string) error {
@@ -281,7 +320,7 @@ func (r *PermissionResource) cleanupPermissionOnCreateFailure(ctx context.Contex
 		return nil
 	}
 
-	if err := r.client.Delete(ctx, permissionID); err != nil && !isNotFoundError(err) {
+	if err := r.deletePermission(ctx, permissionID); err != nil && !isNotFoundError(err) {
 		return err
 	}
 

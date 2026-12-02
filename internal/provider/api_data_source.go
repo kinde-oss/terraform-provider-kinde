@@ -10,8 +10,6 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
 	"github.com/hashicorp/terraform-plugin-framework/datasource/schema"
 	"github.com/hashicorp/terraform-plugin-log/tflog"
-	"github.com/nxt-fwd/kinde-go"
-	"github.com/nxt-fwd/kinde-go/api/apis"
 )
 
 var _ datasource.DataSource = (*APIDataSource)(nil)
@@ -21,7 +19,7 @@ func NewAPIDataSource() datasource.DataSource {
 }
 
 type APIDataSource struct {
-	client *apis.Client
+	http *managementHTTP
 }
 
 func (d *APIDataSource) Metadata(ctx context.Context, req datasource.MetadataRequest, resp *datasource.MetadataResponse) {
@@ -54,16 +52,16 @@ func (d *APIDataSource) Configure(ctx context.Context, req datasource.ConfigureR
 		return
 	}
 
-	client, ok := req.ProviderData.(*kinde.Client)
+	clients, ok := req.ProviderData.(*Clients)
 	if !ok {
 		resp.Diagnostics.AddError(
 			"Unexpected Data Source Configure Type",
-			fmt.Sprintf("Expected *kinde.Client, got: %T. Please report this issue to the provider developers.", req.ProviderData),
+			fmt.Sprintf("Expected *provider.Clients, got: %T. Please report this issue to the provider developers.", req.ProviderData),
 		)
 		return
 	}
 
-	d.client = client.APIs
+	d.http = clients.HTTP
 }
 
 func (d *APIDataSource) Read(ctx context.Context, req datasource.ReadRequest, resp *datasource.ReadResponse) {
@@ -72,19 +70,19 @@ func (d *APIDataSource) Read(ctx context.Context, req datasource.ReadRequest, re
 		return
 	}
 
-	resource := expandAPIDataSourceModel(config)
+	id := config.ID.ValueString()
 
-	tflog.Debug(ctx, "Reading API", map[string]any{"id": resource.ID})
+	tflog.Debug(ctx, "Reading API", map[string]any{"id": id})
 
-	resource, err := d.client.Get(ctx, resource.ID)
+	api, err := getAPI(ctx, d.http, id)
 	if err != nil {
 		resp.Diagnostics.AddError("Failed to get API", err.Error())
 		return
 	}
 
-	tflog.Debug(ctx, "Read API", map[string]any{"resource": resource})
+	tflog.Debug(ctx, "Read API", map[string]any{"id": api.ID, "name": api.Name})
 
-	state := flattenAPIDataSource(resource)
+	state := flattenAPIDataSource(api)
 
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
 }

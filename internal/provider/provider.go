@@ -5,14 +5,12 @@ package provider
 
 import (
 	"context"
-	"strings"
 
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
 	"github.com/hashicorp/terraform-plugin-framework/provider"
 	"github.com/hashicorp/terraform-plugin-framework/provider/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/types"
-	"github.com/nxt-fwd/kinde-go"
 )
 
 // Ensure KindeProvider satisfies various provider interfaces.
@@ -71,41 +69,29 @@ func (p *KindeProvider) Configure(ctx context.Context, req provider.ConfigureReq
 		return
 	}
 
-	opts := kinde.NewClientOptions()
+	cfg := resolveClientConfig(data)
 
-	if !data.Domain.IsNull() && !data.Domain.IsUnknown() {
-		if domain := strings.TrimSpace(data.Domain.ValueString()); domain != "" {
-			opts.WithDomain(domain)
-		}
+	management, httpClient, err := newManagementClient(cfg)
+	if err != nil {
+		resp.Diagnostics.AddError("Unable to Create Kinde Client", err.Error())
+		return
 	}
 
-	if !data.Audience.IsNull() && !data.Audience.IsUnknown() {
-		if audience := strings.TrimSpace(data.Audience.ValueString()); audience != "" {
-			opts.WithAudience(audience)
-		}
+	clients := &Clients{
+		Management: management,
+		HTTP:       httpClient,
 	}
 
-	if !data.ClientID.IsNull() && !data.ClientID.IsUnknown() {
-		if clientID := strings.TrimSpace(data.ClientID.ValueString()); clientID != "" {
-			opts.WithClientID(clientID)
-		}
-	}
-
-	if !data.ClientSecret.IsNull() && !data.ClientSecret.IsUnknown() {
-		if clientSecret := strings.TrimSpace(data.ClientSecret.ValueString()); clientSecret != "" {
-			opts.WithClientSecret(clientSecret)
-		}
-	}
-
-	client := kinde.New(ctx, opts)
-
-	resp.DataSourceData = &client
-	resp.ResourceData = &client
+	resp.DataSourceData = clients
+	resp.ResourceData = clients
 }
 
 func (p *KindeProvider) Resources(ctx context.Context) []func() resource.Resource {
 	return []func() resource.Resource{
 		NewAPIResource,
+		NewAPIApplicationAuthorizationResource,
+		NewAPIApplicationScopeResource,
+		NewAPIScopeResource,
 		NewApplicationResource,
 		NewApplicationConnectionResource,
 		NewConnectionResource,
@@ -121,6 +107,7 @@ func (p *KindeProvider) Resources(ctx context.Context) []func() resource.Resourc
 func (p *KindeProvider) DataSources(ctx context.Context) []func() datasource.DataSource {
 	return []func() datasource.DataSource{
 		NewAPIDataSource,
+		NewAPIScopesDataSource,
 		NewApplicationDataSource,
 		NewConnectionsDataSource,
 	}

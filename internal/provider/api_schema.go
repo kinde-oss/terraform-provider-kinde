@@ -4,8 +4,12 @@
 package provider
 
 import (
+	"context"
+	"fmt"
+	"net/http"
+	"net/url"
+
 	"github.com/hashicorp/terraform-plugin-framework/types"
-	"github.com/nxt-fwd/kinde-go/api/apis"
 )
 
 type APIResourceModel struct {
@@ -15,30 +19,13 @@ type APIResourceModel struct {
 	IsManagementAPI types.Bool   `tfsdk:"is_management_api"`
 }
 
-func expandAPIResourceModel(model APIResourceModel) *apis.API {
-	api := &apis.API{
-		ID:       model.ID.ValueString(),
-		Name:     model.Name.ValueString(),
-		Audience: model.Audience.ValueString(),
+func flattenAPIResource(api kindeAPI) APIResourceModel {
+	return APIResourceModel{
+		ID:              types.StringValue(api.ID),
+		Name:            types.StringValue(api.Name),
+		Audience:        types.StringValue(api.Audience),
+		IsManagementAPI: types.BoolValue(api.IsManagementAPI),
 	}
-
-	if !model.IsManagementAPI.IsNull() && !model.IsManagementAPI.IsUnknown() {
-		api.IsManagementAPI = model.IsManagementAPI.ValueBool()
-	}
-
-	return api
-}
-
-func flattenAPIResource(resource *apis.API) APIResourceModel {
-	model := APIResourceModel{
-		ID:       types.StringValue(resource.ID),
-		Name:     types.StringValue(resource.Name),
-		Audience: types.StringValue(resource.Audience),
-	}
-
-	model.IsManagementAPI = types.BoolValue(resource.IsManagementAPI)
-
-	return model
 }
 
 type APIDataSourceModel struct {
@@ -47,18 +34,49 @@ type APIDataSourceModel struct {
 	Audience types.String `tfsdk:"audience"`
 }
 
-func expandAPIDataSourceModel(model APIDataSourceModel) *apis.API {
-	return &apis.API{
-		ID:       model.ID.ValueString(),
-		Name:     model.Name.ValueString(),
-		Audience: model.Audience.ValueString(),
+func flattenAPIDataSource(api kindeAPI) APIDataSourceModel {
+	return APIDataSourceModel{
+		ID:       types.StringValue(api.ID),
+		Name:     types.StringValue(api.Name),
+		Audience: types.StringValue(api.Audience),
 	}
 }
 
-func flattenAPIDataSource(resource *apis.API) APIDataSourceModel {
-	return APIDataSourceModel{
-		ID:       types.StringValue(resource.ID),
-		Name:     types.StringValue(resource.Name),
-		Audience: types.StringValue(resource.Audience),
+// kindeAPI is an API as GET /api/v1/apis/{api_id} returns it. APIs are read
+// with plain HTTP because Kinde returns "scopes": null for an API without
+// scopes, which the published spec does not allow, so the generated client
+// fails to decode the response.
+type kindeAPI struct {
+	ID              string                `json:"id"`
+	Name            string                `json:"name"`
+	Audience        string                `json:"audience"`
+	IsManagementAPI bool                  `json:"is_management_api"`
+	Applications    []kindeAPIApplication `json:"applications"`
+}
+
+// kindeAPIApplication is an application listed on an API. IsActive is true
+// when the application is authorized for the API.
+type kindeAPIApplication struct {
+	ID       string `json:"id"`
+	IsActive bool   `json:"is_active"`
+}
+
+// getAPI reads an API. A successful response without an API is an error, not
+// a not-found, so a malformed response cannot remove an API from state.
+func getAPI(ctx context.Context, client *managementHTTP, id string) (kindeAPI, error) {
+	req, err := client.NewRequest(ctx, http.MethodGet, "/api/v1/apis/"+url.PathEscape(id), nil, nil)
+	if err != nil {
+		return kindeAPI{}, err
 	}
+
+	var res struct {
+		API *kindeAPI `json:"api"`
+	}
+	if err := client.DoRequest(req, &res); err != nil {
+		return kindeAPI{}, err
+	}
+	if res.API == nil {
+		return kindeAPI{}, fmt.Errorf("GET %s: unexpected response: no API in the response body", req.URL.Path)
+	}
+	return *res.API, nil
 }

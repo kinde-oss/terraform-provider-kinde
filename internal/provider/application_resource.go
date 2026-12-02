@@ -14,8 +14,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-log/tflog"
-	"github.com/nxt-fwd/kinde-go"
-	"github.com/nxt-fwd/kinde-go/api/applications"
+	"github.com/kinde-oss/kinde-go/kinde/management_api"
 )
 
 var (
@@ -28,7 +27,7 @@ func NewApplicationResource() resource.Resource {
 }
 
 type ApplicationResource struct {
-	client *applications.Client
+	client *management_api.Client
 }
 
 type applicationResourceModel struct {
@@ -111,16 +110,16 @@ func (r *ApplicationResource) Configure(ctx context.Context, req resource.Config
 		return
 	}
 
-	client, ok := req.ProviderData.(*kinde.Client)
+	clients, ok := req.ProviderData.(*Clients)
 	if !ok {
 		resp.Diagnostics.AddError(
 			"Unexpected Resource Configure Type",
-			fmt.Sprintf("Expected *kinde.Client, got: %T. Please report this issue to the provider developers.", req.ProviderData),
+			fmt.Sprintf("Expected *provider.Clients, got: %T. Please report this issue to the provider developers.", req.ProviderData),
 		)
 		return
 	}
 
-	if client.Applications == nil {
+	if clients.Management == nil {
 		resp.Diagnostics.AddError(
 			"Unconfigured Applications Client",
 			"Expected configured applications client. Please report this issue to the provider developers.",
@@ -128,7 +127,7 @@ func (r *ApplicationResource) Configure(ctx context.Context, req resource.Config
 		return
 	}
 
-	r.client = client.Applications
+	r.client = clients.Management
 	tflog.Debug(ctx, "Application resource configured")
 }
 
@@ -142,12 +141,10 @@ func (r *ApplicationResource) Create(ctx context.Context, req resource.CreateReq
 	}
 
 	// Create application with required fields
-	createParams := applications.CreateParams{
+	created, err := expectResponse[*management_api.CreateApplicationResponse](r.client.CreateApplication(ctx, &management_api.CreateApplicationReq{
 		Name: plan.Name.ValueString(),
-		Type: applications.Type(plan.Type.ValueString()),
-	}
-
-	app, err := r.client.Create(ctx, createParams)
+		Type: management_api.CreateApplicationReqType(plan.Type.ValueString()),
+	}))
 	if err != nil {
 		resp.Diagnostics.AddError(
 			"Error Creating Application",
@@ -156,10 +153,19 @@ func (r *ApplicationResource) Create(ctx context.Context, req resource.CreateReq
 		return
 	}
 
+	app := created.Application.Value
+	if app.ID.Value == "" {
+		resp.Diagnostics.AddError(
+			"Error Creating Application",
+			"Kinde did not return an ID for the created application.",
+		)
+		return
+	}
+
 	// Set all values from application data
-	plan.ID = types.StringValue(app.ID)
-	plan.ClientID = types.StringValue(app.ClientID)
-	plan.ClientSecret = types.StringValue(app.ClientSecret)
+	plan.ID = types.StringValue(app.ID.Value)
+	plan.ClientID = types.StringValue(app.ClientID.Value)
+	plan.ClientSecret = types.StringValue(app.ClientSecret.Value)
 
 	// Update the application with optional settings if provided
 	var logoutURIs []string
@@ -181,31 +187,24 @@ func (r *ApplicationResource) Create(ctx context.Context, req resource.CreateReq
 	// Only update if any of the optional fields are set
 	if !plan.LoginURI.IsNull() || !plan.HomepageURI.IsNull() || len(logoutURIs) > 0 || len(redirectURIs) > 0 {
 		tflog.Debug(ctx, "Updating application with additional settings", map[string]interface{}{
-			"id":             app.ID,
+			"id":             app.ID.Value,
 			"has_login":      !plan.LoginURI.IsNull(),
 			"has_homepage":   !plan.HomepageURI.IsNull(),
 			"logout_count":   len(logoutURIs),
 			"redirect_count": len(redirectURIs),
 		})
 
-		updateParams := applications.UpdateParams{
-			LoginURI:     plan.LoginURI.ValueString(),
-			HomepageURI:  plan.HomepageURI.ValueString(),
-			LogoutURIs:   logoutURIs,
-			RedirectURIs: redirectURIs,
-		}
-
-		err = r.client.Update(ctx, app.ID, updateParams)
+		err = r.updateApplication(ctx, app.ID.Value, plan.LoginURI, plan.HomepageURI, logoutURIs, redirectURIs)
 		if err != nil {
-			if cleanupErr := r.cleanupApplicationOnCreateFailure(ctx, app.ID); cleanupErr != nil {
+			if cleanupErr := r.cleanupApplicationOnCreateFailure(ctx, app.ID.Value); cleanupErr != nil {
 				resp.Diagnostics.AddWarning(
 					"Application Create Rollback Failed",
-					fmt.Sprintf("Could not update created application and automatic rollback also failed for application ID %s: %s. Manual intervention may be required to delete the partially created application.", app.ID, cleanupErr),
+					fmt.Sprintf("Could not update created application and automatic rollback also failed for application ID %s: %s. Manual intervention may be required to delete the partially created application.", app.ID.Value, cleanupErr),
 				)
 			}
 			resp.Diagnostics.AddError(
 				"Error Updating Application",
-				fmt.Sprintf("Could not update application ID %s: %s", app.ID, err),
+				fmt.Sprintf("Could not update application ID %s: %s", app.ID.Value, err),
 			)
 			return
 		}
@@ -228,7 +227,7 @@ func (r *ApplicationResource) cleanupApplicationOnCreateFailure(ctx context.Cont
 		return nil
 	}
 
-	if err := r.client.Delete(ctx, applicationID); err != nil && !isNotFoundError(err) {
+	if err := r.deleteApplication(ctx, applicationID); err != nil && !isNotFoundError(err) {
 		tflog.Warn(ctx, "Failed to clean up application after create failure", map[string]interface{}{
 			"id":    applicationID,
 			"error": err.Error(),
@@ -247,7 +246,7 @@ func (r *ApplicationResource) Read(ctx context.Context, req resource.ReadRequest
 		return
 	}
 
-	app, err := r.client.Get(ctx, state.ID.ValueString())
+	app, err := getApplication(ctx, r.client, state.ID.ValueString())
 	if err != nil {
 		if isNotFoundError(err) {
 			resp.State.RemoveResource(ctx)
@@ -261,21 +260,21 @@ func (r *ApplicationResource) Read(ctx context.Context, req resource.ReadRequest
 	}
 
 	// Set all values from application data
-	state.ID = types.StringValue(app.ID)
-	state.Name = types.StringValue(app.Name)
-	state.Type = types.StringValue(string(app.Type))
-	state.ClientID = types.StringValue(app.ClientID)
-	state.ClientSecret = types.StringValue(app.ClientSecret)
+	state.ID = types.StringValue(app.ID.Value)
+	state.Name = types.StringValue(app.Name.Value)
+	state.Type = types.StringValue(string(app.Type.Value))
+	state.ClientID = types.StringValue(app.ClientID.Value)
+	state.ClientSecret = types.StringValue(app.ClientSecret.Value)
 
 	// Set optional values
-	if app.LoginURI != "" {
-		state.LoginURI = types.StringValue(app.LoginURI)
+	if app.LoginURI.Value != "" {
+		state.LoginURI = types.StringValue(app.LoginURI.Value)
 	} else {
 		state.LoginURI = types.StringNull()
 	}
 
-	if app.HomepageURI != "" {
-		state.HomepageURI = types.StringValue(app.HomepageURI)
+	if app.HomepageURI.Value != "" {
+		state.HomepageURI = types.StringValue(app.HomepageURI.Value)
 	} else {
 		state.HomepageURI = types.StringNull()
 	}
@@ -332,14 +331,7 @@ func (r *ApplicationResource) Update(ctx context.Context, req resource.UpdateReq
 			"redirect_count": len(redirectURIs),
 		})
 
-		updateParams := applications.UpdateParams{
-			LoginURI:     plan.LoginURI.ValueString(),
-			HomepageURI:  plan.HomepageURI.ValueString(),
-			LogoutURIs:   logoutURIs,
-			RedirectURIs: redirectURIs,
-		}
-
-		err := r.client.Update(ctx, plan.ID.ValueString(), updateParams)
+		err := r.updateApplication(ctx, plan.ID.ValueString(), plan.LoginURI, plan.HomepageURI, logoutURIs, redirectURIs)
 		if err != nil {
 			resp.Diagnostics.AddError(
 				"Error Updating Application",
@@ -363,7 +355,7 @@ func (r *ApplicationResource) Delete(ctx context.Context, req resource.DeleteReq
 		return
 	}
 
-	err := r.client.Delete(ctx, state.ID.ValueString())
+	err := r.deleteApplication(ctx, state.ID.ValueString())
 	if err != nil {
 		if isNotFoundError(err) {
 			return
@@ -378,4 +370,33 @@ func (r *ApplicationResource) Delete(ctx context.Context, req resource.DeleteReq
 
 func (r *ApplicationResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
 	resource.ImportStatePassthroughID(ctx, path.Root("id"), req, resp)
+}
+
+// updateApplication sends the optional application settings. Empty values
+// are left out, as the legacy SDK did, so they keep their current value.
+func (r *ApplicationResource) updateApplication(ctx context.Context, id string, loginURI, homepageURI types.String, logoutURIs, redirectURIs []string) error {
+	req := management_api.UpdateApplicationReq{}
+	if value := loginURI.ValueString(); value != "" {
+		req.LoginURI = management_api.NewOptString(value)
+	}
+	if value := homepageURI.ValueString(); value != "" {
+		req.HomepageURI = management_api.NewOptString(value)
+	}
+	if len(logoutURIs) > 0 {
+		req.LogoutUris = logoutURIs
+	}
+	if len(redirectURIs) > 0 {
+		req.RedirectUris = redirectURIs
+	}
+
+	_, err := expectResponse[*management_api.UpdateApplicationOK](r.client.UpdateApplication(ctx,
+		management_api.NewOptUpdateApplicationReq(req),
+		management_api.UpdateApplicationParams{ApplicationID: id},
+	))
+	return err
+}
+
+func (r *ApplicationResource) deleteApplication(ctx context.Context, id string) error {
+	_, err := expectResponse[*management_api.SuccessResponse](r.client.DeleteApplication(ctx, management_api.DeleteApplicationParams{ApplicationID: id}))
+	return err
 }
