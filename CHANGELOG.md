@@ -7,6 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `kinde_organization`: `allowed_domains` and `is_auto_join_domain_list` to add
+  users to an organization automatically by email domain, plus
+  `is_auto_membership_enabled`, `is_enable_advanced_orgs`, `is_enforce_mfa`,
+  `sender_name`, `sender_email`, `is_suspended` and the four dark-theme colours.
+  Kinde does not return `is_auto_join_domain_list`, `is_enable_advanced_orgs`
+  or `is_enforce_mfa`, so Terraform cannot detect changes to them made outside
+  Terraform.
+- `kinde_connection`: `options.trust_mode` (`none`, `validate` or `trust`),
+  which controls whether users are merged on email address.
+- `kinde_api_scope`, `kinde_api_application_authorization` and
+  `kinde_api_application_scope` to define API scopes, authorize an application
+  (such as an M2M application) for an API, and grant it scopes, including
+  Kinde Management API scopes.
+- Data source `kinde_api_scopes` to look up an API's scope IDs by key.
+
+### Changed
+
+- The provider now uses the official [kinde-go](https://github.com/kinde-oss/kinde-go)
+  Management API client instead of `nxt-fwd/kinde-go`. Requests and stored
+  state are unchanged.
+- `kinde_organization`: `theme_code` is read from Kinde's `theme_code`, so a
+  configured `user_preference` no longer reads back as `light dark`.
+- Requires Go 1.26.10 or later to build.
+
 ## [0.1.1] - 2026-10-26
 
 ### Changed

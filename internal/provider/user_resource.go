@@ -17,9 +17,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-log/tflog"
-	"github.com/nxt-fwd/kinde-go"
-	"github.com/nxt-fwd/kinde-go/api/identities"
-	"github.com/nxt-fwd/kinde-go/api/users"
+	"github.com/kinde-oss/kinde-go/kinde/management_api"
 )
 
 var (
@@ -32,8 +30,8 @@ func NewUserResource() resource.Resource {
 }
 
 type UserResource struct {
-	client           *users.Client
-	identitiesClient *identities.Client
+	client *management_api.Client
+	http   *managementHTTP
 }
 
 func identityKey(identityType, value string) string {
@@ -127,17 +125,17 @@ func (r *UserResource) Configure(_ context.Context, req resource.ConfigureReques
 		return
 	}
 
-	client, ok := req.ProviderData.(*kinde.Client)
+	clients, ok := req.ProviderData.(*Clients)
 	if !ok {
 		resp.Diagnostics.AddError(
 			"Unexpected Resource Configure Type",
-			fmt.Sprintf("Expected *kinde.Client, got: %T. Please report this issue to the provider developers.", req.ProviderData),
+			fmt.Sprintf("Expected *provider.Clients, got: %T. Please report this issue to the provider developers.", req.ProviderData),
 		)
 		return
 	}
 
-	r.client = client.Users
-	r.identitiesClient = client.Identities
+	r.client = clients.Management
+	r.http = clients.HTTP
 }
 
 func (r *UserResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
@@ -187,21 +185,21 @@ func (r *UserResource) Create(ctx context.Context, req resource.CreateRequest, r
 	}
 
 	hasEmail := false
-	var createIdentities []users.Identity
+	var createIdentities []userIdentityPayload
 	for _, identity := range identities {
-		if identity.Type == string(users.IdentityTypeEmail) {
+		if identity.Type == "email" {
 			hasEmail = true
 		}
 		details := make(map[string]string)
 		switch identity.Type {
-		case string(users.IdentityTypeEmail):
+		case "email":
 			details["email"] = identity.Value
-		case string(users.IdentityTypeUsername):
+		case "username":
 			details["username"] = identity.Value
-		case string(users.IdentityTypePhone):
+		case "phone":
 			details["phone"] = identity.Value
 		}
-		createIdentities = append(createIdentities, users.Identity{
+		createIdentities = append(createIdentities, userIdentityPayload{
 			Type:    identity.Type,
 			Details: details,
 		})
@@ -215,19 +213,17 @@ func (r *UserResource) Create(ctx context.Context, req resource.CreateRequest, r
 		return
 	}
 
-	profile := users.Profile{
-		GivenName:  plan.FirstName.ValueString(),
-		FamilyName: plan.LastName.ValueString(),
-	}
-
 	// Create user with profile and identities
-	createParams := users.CreateParams{
-		Profile:    profile,
+	createPayload := createUserPayload{
+		Profile: userProfilePayload{
+			GivenName:  plan.FirstName.ValueString(),
+			FamilyName: plan.LastName.ValueString(),
+		},
 		OrgCode:    plan.OrganizationCode.ValueString(),
 		Identities: createIdentities,
 	}
 
-	user, err := r.client.Create(ctx, createParams)
+	userID, err := r.createUser(ctx, createPayload)
 	if err != nil {
 		resp.Diagnostics.AddError(
 			"Error Creating User",
@@ -237,8 +233,7 @@ func (r *UserResource) Create(ctx context.Context, req resource.CreateRequest, r
 	}
 
 	// Get the final state of the user
-	userID := user.ID
-	user, err = r.client.Get(ctx, userID)
+	user, err := r.getUser(ctx, userID)
 	if err != nil {
 		if cleanupErr := r.cleanupUserOnCreateFailure(ctx, userID); cleanupErr != nil {
 			resp.Diagnostics.AddWarning(
@@ -254,7 +249,7 @@ func (r *UserResource) Create(ctx context.Context, req resource.CreateRequest, r
 	}
 
 	// Get final identities
-	finalIdentities, err := r.client.GetIdentities(ctx, userID)
+	finalIdentities, err := r.getIdentities(ctx, userID)
 	if err != nil {
 		if cleanupErr := r.cleanupUserOnCreateFailure(ctx, userID); cleanupErr != nil {
 			resp.Diagnostics.AddWarning(
@@ -361,7 +356,7 @@ func (r *UserResource) cleanupUserOnCreateFailure(ctx context.Context, userID st
 		return nil
 	}
 
-	if err := r.client.Delete(ctx, userID); err != nil && !isNotFoundError(err) {
+	if err := r.deleteUser(ctx, userID); err != nil && !isNotFoundError(err) {
 		tflog.Warn(ctx, "Failed to clean up user after create failure", map[string]interface{}{
 			"id":    userID,
 			"error": err.Error(),
@@ -380,7 +375,7 @@ func (r *UserResource) Read(ctx context.Context, req resource.ReadRequest, resp 
 		return
 	}
 
-	user, err := r.client.Get(ctx, state.ID.ValueString())
+	user, err := r.getUser(ctx, state.ID.ValueString())
 	if err != nil {
 		if isNotFoundError(err) {
 			resp.State.RemoveResource(ctx)
@@ -394,7 +389,7 @@ func (r *UserResource) Read(ctx context.Context, req resource.ReadRequest, resp 
 	}
 
 	// Get user identities
-	identities, err := r.client.GetIdentities(ctx, state.ID.ValueString())
+	identities, err := r.getIdentities(ctx, state.ID.ValueString())
 	if err != nil {
 		resp.Diagnostics.AddError(
 			"Error Reading User Identities",
@@ -537,7 +532,7 @@ func (r *UserResource) Update(ctx context.Context, req resource.UpdateRequest, r
 	}
 
 	// Get the user
-	_, err := r.client.Get(ctx, plan.ID.ValueString())
+	_, err := r.getUser(ctx, plan.ID.ValueString())
 	if err != nil {
 		resp.Diagnostics.AddError(
 			"Error Reading User",
@@ -546,34 +541,34 @@ func (r *UserResource) Update(ctx context.Context, req resource.UpdateRequest, r
 		return
 	}
 
-	// Always initialize empty update params
-	updateParams := users.UpdateParams{}
+	// Always initialize an empty update request
+	updateReq := management_api.UpdateUserReq{}
 
 	// Only set FirstName if it's not null and not empty
+	givenName := state.FirstName.ValueString()
 	if !plan.FirstName.IsNull() && plan.FirstName.ValueString() != "" {
-		firstName := plan.FirstName.ValueString()
-		updateParams.GivenName = firstName
-	} else {
-		// Preserve existing first_name from state
-		updateParams.GivenName = state.FirstName.ValueString()
+		givenName = plan.FirstName.ValueString()
+	}
+	// Empty values are left out, so they keep their current value.
+	if givenName != "" {
+		updateReq.GivenName = management_api.NewOptString(givenName)
 	}
 
 	// Only set LastName if it's not null and not empty
+	familyName := state.LastName.ValueString()
 	if !plan.LastName.IsNull() && plan.LastName.ValueString() != "" {
-		lastName := plan.LastName.ValueString()
-		updateParams.FamilyName = lastName
-	} else {
-		// Preserve existing last_name from state
-		updateParams.FamilyName = state.LastName.ValueString()
+		familyName = plan.LastName.ValueString()
+	}
+	if familyName != "" {
+		updateReq.FamilyName = management_api.NewOptString(familyName)
 	}
 
 	// Only include is_suspended in update if it's explicitly configured
 	if !plan.IsSuspended.IsNull() {
-		isSuspended := plan.IsSuspended.ValueBool()
-		updateParams.IsSuspended = &isSuspended
+		updateReq.IsSuspended = management_api.NewOptBool(plan.IsSuspended.ValueBool())
 	}
 
-	_, err = r.client.Update(ctx, plan.ID.ValueString(), updateParams)
+	_, err = expectResponse[*management_api.UpdateUserResponse](r.client.UpdateUser(ctx, &updateReq, management_api.UpdateUserParams{ID: plan.ID.ValueString()}))
 	if err != nil {
 		resp.Diagnostics.AddError(
 			"Error Updating User",
@@ -583,7 +578,7 @@ func (r *UserResource) Update(ctx context.Context, req resource.UpdateRequest, r
 	}
 
 	// Get current identities from the API to identify OAuth2 identities
-	currentIdentities, err := r.client.GetIdentities(ctx, plan.ID.ValueString())
+	currentIdentities, err := r.getIdentities(ctx, plan.ID.ValueString())
 	if err != nil {
 		resp.Diagnostics.AddError(
 			"Error Reading User Identities",
@@ -592,7 +587,7 @@ func (r *UserResource) Update(ctx context.Context, req resource.UpdateRequest, r
 		return
 	}
 
-	managedIdentities := make(map[string]users.Identity)
+	managedIdentities := make(map[string]userIdentity)
 
 	// Extract OAuth2 identities to preserve (we won't add them to state, but we need to avoid removing them)
 	var oauth2Identities []struct {
@@ -633,7 +628,7 @@ func (r *UserResource) Update(ctx context.Context, req resource.UpdateRequest, r
 	// Validate that at least one email identity is provided
 	hasEmail := false
 	for _, identity := range allIdentities {
-		if identity.Type == string(users.IdentityTypeEmail) {
+		if identity.Type == "email" {
 			hasEmail = true
 			break
 		}
@@ -669,12 +664,7 @@ func (r *UserResource) Update(ctx context.Context, req resource.UpdateRequest, r
 			continue
 		}
 
-		addIdentityParams := users.AddIdentityParams{
-			Type:  users.IdentityType(identity.Type),
-			Value: identity.Value,
-		}
-
-		_, err := r.client.AddIdentity(ctx, plan.ID.ValueString(), addIdentityParams)
+		err := r.addIdentity(ctx, plan.ID.ValueString(), identity.Type, identity.Value)
 		if err != nil {
 			resp.Diagnostics.AddError(
 				"Error Adding User Identity",
@@ -691,15 +681,7 @@ func (r *UserResource) Update(ctx context.Context, req resource.UpdateRequest, r
 			continue
 		}
 
-		if r.identitiesClient == nil {
-			resp.Diagnostics.AddError(
-				"Identities Client Not Configured",
-				"Unable to remove user identities because the identities API client is not configured. Please report this issue to the provider developers.",
-			)
-			return
-		}
-
-		if err := r.identitiesClient.Delete(ctx, identity.ID); err != nil {
+		if err := r.deleteIdentity(ctx, identity.ID); err != nil {
 			resp.Diagnostics.AddError(
 				"Error Removing User Identity",
 				fmt.Sprintf("Could not remove identity %s from user %s: %s", identity.Name, plan.ID.ValueString(), err),
@@ -709,7 +691,7 @@ func (r *UserResource) Update(ctx context.Context, req resource.UpdateRequest, r
 	}
 
 	// Get final state of the user
-	user, err := r.client.Get(ctx, plan.ID.ValueString())
+	user, err := r.getUser(ctx, plan.ID.ValueString())
 	if err != nil {
 		resp.Diagnostics.AddError(
 			"Error Reading Updated User",
@@ -719,7 +701,7 @@ func (r *UserResource) Update(ctx context.Context, req resource.UpdateRequest, r
 	}
 
 	// Get final identities
-	finalIdentities, err := r.client.GetIdentities(ctx, plan.ID.ValueString())
+	finalIdentities, err := r.getIdentities(ctx, plan.ID.ValueString())
 	if err != nil {
 		resp.Diagnostics.AddError(
 			"Error Reading User Identities",
@@ -813,7 +795,7 @@ func (r *UserResource) Delete(ctx context.Context, req resource.DeleteRequest, r
 		return
 	}
 
-	if err := r.client.Delete(ctx, state.ID.ValueString()); err != nil {
+	if err := r.deleteUser(ctx, state.ID.ValueString()); err != nil {
 		if isNotFoundError(err) {
 			return
 		}
@@ -827,7 +809,7 @@ func (r *UserResource) Delete(ctx context.Context, req resource.DeleteRequest, r
 
 func (r *UserResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
 	// Get the user by ID
-	user, err := r.client.Get(ctx, req.ID)
+	user, err := r.getUser(ctx, req.ID)
 	if err != nil {
 		resp.Diagnostics.AddError(
 			"Error Reading User",
@@ -837,7 +819,7 @@ func (r *UserResource) ImportState(ctx context.Context, req resource.ImportState
 	}
 
 	// Get user identities
-	identities, err := r.client.GetIdentities(ctx, req.ID)
+	identities, err := r.getIdentities(ctx, req.ID)
 	if err != nil {
 		resp.Diagnostics.AddError(
 			"Error Reading User Identities",

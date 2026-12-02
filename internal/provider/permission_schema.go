@@ -5,7 +5,6 @@ package provider
 
 import (
 	"github.com/hashicorp/terraform-plugin-framework/types"
-	"github.com/nxt-fwd/kinde-go/api/permissions"
 )
 
 type PermissionResourceModel struct {
@@ -15,51 +14,32 @@ type PermissionResourceModel struct {
 	Description types.String `tfsdk:"description"`
 }
 
-func expandPermissionCreateParams(d PermissionResourceModel) permissions.CreateParams {
-	return permissions.CreateParams{
+// kindePermission is a permission as Kinde returns it in lists and on create.
+type kindePermission struct {
+	ID          string `json:"id"`
+	Key         string `json:"key"`
+	Name        string `json:"name"`
+	Description string `json:"description"`
+}
+
+// permissionPayload is the body Kinde takes to create a permission. Every
+// field is sent, so an empty description is sent as empty.
+type permissionPayload struct {
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	Key         string `json:"key"`
+}
+
+func expandPermissionPayload(d PermissionResourceModel) permissionPayload {
+	return permissionPayload{
 		Name:        d.Name.ValueString(),
-		Key:         d.Key.ValueString(),
 		Description: d.Description.ValueString(),
+		Key:         d.Key.ValueString(),
 	}
 }
 
-func expandPermissionUpdateParams(d PermissionResourceModel) permissions.UpdateParams {
-	return permissions.UpdateParams{
-		Name:        d.Name.ValueString(),
-		Key:         d.Key.ValueString(),
-		Description: d.Description.ValueString(),
-	}
-}
-
-func flattenPermissionResource(permission *permissions.Permission) PermissionResourceModel {
+func flattenPermissionResource(permission *kindePermission) PermissionResourceModel {
 	return PermissionResourceModel{
-		ID:          types.StringValue(permission.ID),
-		Name:        types.StringValue(permission.Name),
-		Key:         types.StringValue(permission.Key),
-		Description: types.StringValue(permission.Description),
-	}
-}
-
-type PermissionDataSourceModel struct {
-	ID          types.String `tfsdk:"id"`
-	Name        types.String `tfsdk:"name"`
-	Key         types.String `tfsdk:"key"`
-	Description types.String `tfsdk:"description"`
-}
-
-//nolint:unused
-func expandPermissionDataSourceModel(model PermissionDataSourceModel) *permissions.Permission {
-	return &permissions.Permission{
-		ID:          model.ID.ValueString(),
-		Name:        model.Name.ValueString(),
-		Key:         model.Key.ValueString(),
-		Description: model.Description.ValueString(),
-	}
-}
-
-//nolint:unused
-func flattenPermissionDataSource(permission *permissions.Permission) PermissionDataSourceModel {
-	return PermissionDataSourceModel{
 		ID:          types.StringValue(permission.ID),
 		Name:        types.StringValue(permission.Name),
 		Key:         types.StringValue(permission.Key),
