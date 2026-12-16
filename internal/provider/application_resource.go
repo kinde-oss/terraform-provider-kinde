@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
@@ -92,12 +93,12 @@ func (r *ApplicationResource) Schema(ctx context.Context, req resource.SchemaReq
 				},
 			},
 			"logout_uris": schema.ListAttribute{
-				Description: "The logout URIs of the application.",
+				Description: "The logout URIs of the application. Setting an empty list, or removing a list this resource set, removes them all in Kinde.",
 				Optional:    true,
 				ElementType: types.StringType,
 			},
 			"redirect_uris": schema.ListAttribute{
-				Description: "The redirect URIs of the application.",
+				Description: "The redirect URIs of the application. Setting an empty list, or removing a list this resource set, removes them all in Kinde.",
 				Optional:    true,
 				ElementType: types.StringType,
 			},
@@ -167,25 +168,19 @@ func (r *ApplicationResource) Create(ctx context.Context, req resource.CreateReq
 	plan.ClientID = types.StringValue(app.ClientID.Value)
 	plan.ClientSecret = types.StringValue(app.ClientSecret.Value)
 
-	// Update the application with optional settings if provided
-	var logoutURIs []string
-	if !plan.LogoutURIs.IsNull() {
-		diags = plan.LogoutURIs.ElementsAs(ctx, &logoutURIs, false)
-		resp.Diagnostics.Append(diags...)
-	}
-
-	var redirectURIs []string
-	if !plan.RedirectURIs.IsNull() {
-		diags = plan.RedirectURIs.ElementsAs(ctx, &redirectURIs, false)
-		resp.Diagnostics.Append(diags...)
-	}
+	// Update the application with optional settings if provided. A new
+	// application has no URIs yet, so nothing needs clearing.
+	logoutURIs, diags := uriListToSend(ctx, plan.LogoutURIs, types.ListNull(types.StringType))
+	resp.Diagnostics.Append(diags...)
+	redirectURIs, diags := uriListToSend(ctx, plan.RedirectURIs, types.ListNull(types.StringType))
+	resp.Diagnostics.Append(diags...)
 
 	if resp.Diagnostics.HasError() {
 		return
 	}
 
 	// Only update if any of the optional fields are set
-	if !plan.LoginURI.IsNull() || !plan.HomepageURI.IsNull() || len(logoutURIs) > 0 || len(redirectURIs) > 0 {
+	if !plan.LoginURI.IsNull() || !plan.HomepageURI.IsNull() || logoutURIs != nil || redirectURIs != nil {
 		tflog.Debug(ctx, "Updating application with additional settings", map[string]interface{}{
 			"id":             app.ID.Value,
 			"has_login":      !plan.LoginURI.IsNull(),
@@ -304,25 +299,19 @@ func (r *ApplicationResource) Update(ctx context.Context, req resource.UpdateReq
 		return
 	}
 
-	// Update basic settings if changed
-	var logoutURIs []string
-	if !plan.LogoutURIs.IsNull() {
-		diags = plan.LogoutURIs.ElementsAs(ctx, &logoutURIs, false)
-		resp.Diagnostics.Append(diags...)
-	}
-
-	var redirectURIs []string
-	if !plan.RedirectURIs.IsNull() {
-		diags = plan.RedirectURIs.ElementsAs(ctx, &redirectURIs, false)
-		resp.Diagnostics.Append(diags...)
-	}
+	// Update basic settings if changed. A URI list removed from the
+	// configuration, or emptied, is sent as [] so that Kinde clears it too.
+	logoutURIs, diags := uriListToSend(ctx, plan.LogoutURIs, state.LogoutURIs)
+	resp.Diagnostics.Append(diags...)
+	redirectURIs, diags := uriListToSend(ctx, plan.RedirectURIs, state.RedirectURIs)
+	resp.Diagnostics.Append(diags...)
 
 	if resp.Diagnostics.HasError() {
 		return
 	}
 
 	// Only update if any of the optional fields are set
-	if !plan.LoginURI.IsNull() || !plan.HomepageURI.IsNull() || len(logoutURIs) > 0 || len(redirectURIs) > 0 {
+	if !plan.LoginURI.IsNull() || !plan.HomepageURI.IsNull() || logoutURIs != nil || redirectURIs != nil {
 		tflog.Debug(ctx, "Updating application settings", map[string]interface{}{
 			"id":             plan.ID.ValueString(),
 			"has_login":      !plan.LoginURI.IsNull(),
@@ -372,8 +361,32 @@ func (r *ApplicationResource) ImportState(ctx context.Context, req resource.Impo
 	resource.ImportStatePassthroughID(ctx, path.Root("id"), req, resp)
 }
 
-// updateApplication sends the optional application settings. Empty values
-// are left out, as the legacy SDK did, so they keep their current value.
+// uriListToSend returns the URI list to send for one attribute: the planned
+// list, an empty list when the configuration removed a list that the prior
+// state has (even an empty one), and nil, to leave the list out, when
+// neither has one. A removed list is sent empty because Kinde may keep a
+// list the request leaves out: it clears one only until it stops clearing
+// omitted lists.
+func uriListToSend(ctx context.Context, planned, prior types.List) ([]string, diag.Diagnostics) {
+	if planned.IsUnknown() {
+		return nil, nil
+	}
+	if planned.IsNull() {
+		if prior.IsNull() || prior.IsUnknown() {
+			return nil, nil
+		}
+		return []string{}, nil
+	}
+	uris := []string{}
+	diags := planned.ElementsAs(ctx, &uris, false)
+	return uris, diags
+}
+
+// updateApplication sends the optional application settings. Empty login and
+// homepage URIs are left out, as the legacy SDK did, so they keep their
+// current value. A nil URI list is left out, which Kinde reads as no change
+// once it stops clearing omitted lists; an empty one is sent as [] and
+// clears the list.
 func (r *ApplicationResource) updateApplication(ctx context.Context, id string, loginURI, homepageURI types.String, logoutURIs, redirectURIs []string) error {
 	req := management_api.UpdateApplicationReq{}
 	if value := loginURI.ValueString(); value != "" {
@@ -382,12 +395,8 @@ func (r *ApplicationResource) updateApplication(ctx context.Context, id string, 
 	if value := homepageURI.ValueString(); value != "" {
 		req.HomepageURI = management_api.NewOptString(value)
 	}
-	if len(logoutURIs) > 0 {
-		req.LogoutUris = logoutURIs
-	}
-	if len(redirectURIs) > 0 {
-		req.RedirectUris = redirectURIs
-	}
+	req.LogoutUris = logoutURIs
+	req.RedirectUris = redirectURIs
 
 	_, err := expectResponse[*management_api.UpdateApplicationOK](r.client.UpdateApplication(ctx,
 		management_api.NewOptUpdateApplicationReq(req),

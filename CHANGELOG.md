@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `kinde_application`: removing `logout_uris` or `redirect_uris`, or setting
+  either to an empty list, now removes the URIs in Kinde. The provider used to
+  leave an empty or removed list out of the update. Kinde clears a list an
+  update leaves out, so the URIs were removed only when another setting such
+  as `login_uri` sent an update; otherwise no update was sent and they stayed.
+  The provider now sends the list empty, so removing it keeps working once
+  Kinde stops clearing lists an update leaves out.
+  An empty list clears URIs set outside Terraform too, including on an
+  imported application.
+
 ## [0.2.0] - 2026-12-03
 
 ### Added
