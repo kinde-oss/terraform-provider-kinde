@@ -12,6 +12,8 @@ import (
 	"reflect"
 	"testing"
 
+	"github.com/hashicorp/terraform-plugin-framework/resource"
+	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/kinde-oss/kinde-go/kinde/management_api"
 )
@@ -231,6 +233,191 @@ func TestApplicationUpdateLeavesOutEmptySettings(t *testing.T) {
 
 	want := jsonObject(t, `{"homepage_uri":"https://example.com","redirect_uris":["https://example.com/callback"]}`)
 	if req := wire.only(); req.Method != http.MethodPatch || req.Path != "/api/v1/applications/app_1" || !reflect.DeepEqual(req.Body, want) {
+		t.Fatalf("request = %s %s %v, want PATCH /api/v1/applications/app_1 %v", req.Method, req.Path, req.Body, want)
+	}
+}
+
+func TestApplicationUpdateSendsEmptyURIListsToClearThem(t *testing.T) {
+	wire, clients := newWireServer(t, 200, `{}`)
+	r := &ApplicationResource{client: clients.Management}
+
+	err := r.updateApplication(context.Background(), "app_1", types.StringNull(), types.StringNull(), []string{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want := jsonObject(t, `{"logout_uris":[]}`)
+	if req := wire.only(); req.Method != http.MethodPatch || req.Path != "/api/v1/applications/app_1" || !reflect.DeepEqual(req.Body, want) {
+		t.Fatalf("request = %s %s %v, want PATCH /api/v1/applications/app_1 %v", req.Method, req.Path, req.Body, want)
+	}
+}
+
+func TestURIListToSend(t *testing.T) {
+	ctx := context.Background()
+	urls := func(values ...string) types.List {
+		// A nil slice would make a null list, not an empty one.
+		list, diags := types.ListValueFrom(ctx, types.StringType, append([]string{}, values...))
+		if diags.HasError() {
+			t.Fatal(diags)
+		}
+		return list
+	}
+	null := types.ListNull(types.StringType)
+	unknown := types.ListUnknown(types.StringType)
+
+	tests := []struct {
+		name           string
+		planned, prior types.List
+		want           []string
+	}{
+		{"set list is sent", urls("https://a"), null, []string{"https://a"}},
+		{"changed list is sent", urls("https://b"), urls("https://a"), []string{"https://b"}},
+		{"empty list is sent empty", urls(), urls("https://a"), []string{}},
+		{"empty list is sent empty when none was set", urls(), null, []string{}},
+		{"removed list is sent empty", null, urls("https://a"), []string{}},
+		{"list never set is left out", null, null, nil},
+		{"unknown list is left out", unknown, urls("https://a"), nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, diags := uriListToSend(ctx, tt.planned, tt.prior)
+			if diags.HasError() {
+				t.Fatal(diags)
+			}
+			if !reflect.DeepEqual(got, tt.want) || (got == nil) != (tt.want == nil) {
+				t.Fatalf("uriListToSend() = %#v, want %#v", got, tt.want)
+			}
+		})
+	}
+}
+
+// Update has to send a URI list the configuration removed or emptied, even
+// when nothing else changed. Kinde clears a list an update leaves out only
+// while it still clears omitted lists, and then only if an update is sent.
+func TestApplicationUpdateClearsRemovedURIs(t *testing.T) {
+	ctx := context.Background()
+	var schemaResp resource.SchemaResponse
+	(&ApplicationResource{}).Schema(ctx, resource.SchemaRequest{}, &schemaResp)
+
+	urls := func(values ...string) types.List {
+		// A nil slice would make a null list, not an empty one.
+		list, diags := types.ListValueFrom(ctx, types.StringType, append([]string{}, values...))
+		if diags.HasError() {
+			t.Fatal(diags)
+		}
+		return list
+	}
+	model := func(homepage types.String, logout, redirect types.List) applicationResourceModel {
+		return applicationResourceModel{
+			ID: types.StringValue("app_1"), Name: types.StringValue("App"), Type: types.StringValue("reg"),
+			ClientID: types.StringValue("client"), ClientSecret: types.StringValue("secret"),
+			LoginURI: types.StringNull(), HomepageURI: homepage, LogoutURIs: logout, RedirectURIs: redirect,
+		}
+	}
+	null := types.ListNull(types.StringType)
+	prior := model(types.StringNull(), urls("https://example.com/logout"), urls("https://example.com/callback"))
+
+	tests := []struct {
+		name        string
+		prior, plan applicationResourceModel
+		want        string
+	}{
+		{
+			name:  "removed callback URIs",
+			prior: prior,
+			plan:  model(types.StringNull(), urls("https://example.com/logout"), null),
+			want:  `{"logout_uris":["https://example.com/logout"],"redirect_uris":[]}`,
+		},
+		{
+			name:  "emptied logout URIs",
+			prior: prior,
+			plan:  model(types.StringNull(), urls(), urls("https://example.com/callback")),
+			want:  `{"logout_uris":[],"redirect_uris":["https://example.com/callback"]}`,
+		},
+		{
+			name:  "URI lists never set",
+			prior: model(types.StringNull(), null, null),
+			plan:  model(types.StringValue("https://example.com"), null, null),
+			want:  `{"homepage_uri":"https://example.com"}`,
+		},
+		// Nothing else is sent, so these need an update for the list alone.
+		{
+			name:  "only change is removed callback URIs",
+			prior: model(types.StringNull(), null, urls("https://example.com/callback")),
+			plan:  model(types.StringNull(), null, null),
+			want:  `{"redirect_uris":[]}`,
+		},
+		{
+			name:  "only change is emptied logout URIs",
+			prior: model(types.StringNull(), urls("https://example.com/logout"), null),
+			plan:  model(types.StringNull(), urls(), null),
+			want:  `{"logout_uris":[]}`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			wire, clients := newWireServer(t, 200, `{}`)
+			r := &ApplicationResource{client: clients.Management}
+
+			state := tfsdk.State{Schema: schemaResp.Schema}
+			if diags := state.Set(ctx, &tt.prior); diags.HasError() {
+				t.Fatal(diags)
+			}
+			plan := tfsdk.Plan{Schema: schemaResp.Schema}
+			if diags := plan.Set(ctx, &tt.plan); diags.HasError() {
+				t.Fatal(diags)
+			}
+			resp := resource.UpdateResponse{State: tfsdk.State{Schema: schemaResp.Schema}}
+
+			r.Update(ctx, resource.UpdateRequest{Plan: plan, State: state}, &resp)
+			if resp.Diagnostics.HasError() {
+				t.Fatal(resp.Diagnostics)
+			}
+
+			want := jsonObject(t, tt.want)
+			if req := wire.only(); req.Method != http.MethodPatch || req.Path != "/api/v1/applications/app_1" || !reflect.DeepEqual(req.Body, want) {
+				t.Fatalf("request = %s %s %v, want PATCH /api/v1/applications/app_1 %v", req.Method, req.Path, req.Body, want)
+			}
+		})
+	}
+}
+
+// An application created with an empty URI list in its configuration, such
+// as one replacing an imported application, has the list sent so that it
+// starts empty.
+func TestApplicationCreateSendsEmptyURIList(t *testing.T) {
+	ctx := context.Background()
+	var schemaResp resource.SchemaResponse
+	(&ApplicationResource{}).Schema(ctx, resource.SchemaRequest{}, &schemaResp)
+
+	wire, clients := newWireServer(t, 200, `{"application":{"id":"app_1","client_id":"client","client_secret":"secret"}}`)
+	r := &ApplicationResource{client: clients.Management}
+
+	empty, diags := types.ListValueFrom(ctx, types.StringType, []string{})
+	if diags.HasError() {
+		t.Fatal(diags)
+	}
+	plan := tfsdk.Plan{Schema: schemaResp.Schema}
+	if diags := plan.Set(ctx, &applicationResourceModel{
+		ID: types.StringUnknown(), Name: types.StringValue("App"), Type: types.StringValue("reg"),
+		ClientID: types.StringUnknown(), ClientSecret: types.StringUnknown(),
+		LoginURI: types.StringNull(), HomepageURI: types.StringNull(),
+		LogoutURIs: types.ListNull(types.StringType), RedirectURIs: empty,
+	}); diags.HasError() {
+		t.Fatal(diags)
+	}
+	resp := resource.CreateResponse{State: tfsdk.State{Schema: schemaResp.Schema}}
+
+	r.Create(ctx, resource.CreateRequest{Plan: plan}, &resp)
+	if resp.Diagnostics.HasError() {
+		t.Fatal(resp.Diagnostics)
+	}
+
+	if len(wire.requests) != 2 {
+		t.Fatalf("got %d requests, want a create and an update: %+v", len(wire.requests), wire.requests)
+	}
+	want := jsonObject(t, `{"redirect_uris":[]}`)
+	if req := wire.requests[1]; req.Method != http.MethodPatch || req.Path != "/api/v1/applications/app_1" || !reflect.DeepEqual(req.Body, want) {
 		t.Fatalf("request = %s %s %v, want PATCH /api/v1/applications/app_1 %v", req.Method, req.Path, req.Body, want)
 	}
 }

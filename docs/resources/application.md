@@ -45,8 +45,8 @@ resource "kinde_application" "example" {
 
 - `homepage_uri` (String) The homepage URI of the application.
 - `login_uri` (String) The login URI of the application.
-- `logout_uris` (List of String) The logout URIs of the application.
-- `redirect_uris` (List of String) The redirect URIs of the application.
+- `logout_uris` (List of String) The logout URIs of the application. Setting an empty list, or removing a list this resource set, removes them all in Kinde.
+- `redirect_uris` (List of String) The redirect URIs of the application. Setting an empty list, or removing a list this resource set, removes them all in Kinde.
 
 ### Read-Only
 
