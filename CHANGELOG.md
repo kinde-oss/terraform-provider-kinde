@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-17
+
 ### Fixed
 
 - `kinde_application`: removing `logout_uris` or `redirect_uris`, or setting
@@ -72,7 +74,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `kinde_permission`, `kinde_role`, `kinde_user`, `kinde_user_role`.
   - Data sources: `kinde_api`, `kinde_application`, `kinde_connections`.
 
-[Unreleased]: https://github.com/kinde-oss/terraform-provider-kinde/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/kinde-oss/terraform-provider-kinde/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/kinde-oss/terraform-provider-kinde/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/kinde-oss/terraform-provider-kinde/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/kinde-oss/terraform-provider-kinde/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/kinde-oss/terraform-provider-kinde/releases/tag/v0.1.0
